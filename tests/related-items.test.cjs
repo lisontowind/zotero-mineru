@@ -11,7 +11,8 @@ for(const f of ['mineru.js','preferences.js']) vm.runInContext(fs.readFileSync(f
 const m=ctx.ZoteroMineru,p=ctx.ZoteroMineruPreferences;
 function item(id) {
 db.set(id,[]);
-return {id,libraryID:1,related:new Set(),getField:()=> 'same',getFilePath:()=>'/same.pdf',
+return {id,key:`RESULT${id}`,libraryID:1,related:new Set(),tags:new Map(),getField:()=> 'same',getFilePath:()=>'/same.pdf',
+addTag(name,type){this.tags.set(name,type);return true;},async saveTx(){},
 addRelatedItem(other){if(this.related.has(other.id))return false;this.related.add(other.id);return true;},
 async save(){assert(active);if(id===fail)throw Error('save failed');count++;db.set(id,[...this.related]);},
 async reload(types,force){assert.equal(types[0],'relations');assert(force);this.related=new Set(db.get(id));}};
@@ -33,10 +34,11 @@ let options;m.saveDocumentAttachment=async o=>{options=o;return item(++serial);}
 const parent={id:5,addTag(){},async saveTx(){}};
 for(const format of ['md','html'])for(const source of [a,b]){
 const r=await m.saveResultAsMarkdownAttachment({attachment:source,parentItem:parent,parsedResult:{markdownText:'text'},settings:{outputFormat:format}});
-assert.equal(r.warning,null);assert.deepEqual(db.get(r.attachment.id),[source.id]);assert.equal(options.format,format);assert.equal(options.parentItem,parent);
+assert.equal(r.warning,null);assert.deepEqual(db.get(r.attachment.id),[source.id]);assert.equal(options.format,format);assert.equal(options.parentItem,parent);assert.equal(options.sourceKey,source.key);
 }
 let r=await m.saveResultAsMarkdownAttachment({attachment:a,parsedResult:{markdownText:'text'},settings:{parseLinkSourcePDF:false}});
 assert.deepEqual(db.get(r.attachment.id),[]);assert.equal(options.parentItem,undefined);
+assert.equal(a.tags.get(m.PARSE_RESULT_TAG_PREFIX+r.attachment.key),1);
 fail=serial+1;r=await m.saveResultAsMarkdownAttachment({attachment:a,parsedResult:{markdownText:'text'},settings:{}});
 assert.equal(r.warning,'解析附件已保存，但关联失败');assert(db.has(r.attachment.id));assert.deepEqual(db.get(r.attachment.id),[]);
 fail=null;r=await m.saveResultAsMarkdownAttachment({attachment:b,parsedResult:{markdownText:'text'},settings:{}});

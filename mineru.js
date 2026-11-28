@@ -31,9 +31,13 @@ ZoteroMineru = {
 	PREF_BRANCH: "extensions.zotero-mineru.",
 	ROOT_MENU_ID: "zotero-mineru-menu",
 	CONTEXT_MENU_ID: "zotero-mineru-parse-pdf",
+	REPARSE_MENU_ID: "zotero-mineru-reparse-pdf",
 	MARKDOWN_NOTE_MENU_ID: "zotero-mineru-markdown-to-note",
 	SUMMARY_MENU_ID: "zotero-mineru-ai-summary",
 	TRANSLATE_MENU_ID: "zotero-mineru-ai-translate",
+	PARSE_RESULT_TAG_PREFIX: "#MinerU-Result:",
+	PARSE_SOURCE_TAG_PREFIX: "#MinerU-SourcePDF:",
+	SOURCE_MARKDOWN_FILENAME: "mineru-source.md",
 	
 	init({ id, version, rootURI }) {
 		if (this.initialized) return;
@@ -80,6 +84,14 @@ ZoteroMineru = {
 				getTasks: (selectedItems) => this.getAvailableTasks("parse", this.collectPDFTasks(selectedItems)),
 				run: ({ window, selectedItems }) => this.handleParseCommand({ window, selectedItems }),
 				errorPrefix: isEn ? "Execution failed" : "执行失败"
+			},
+			{
+				id: this.REPARSE_MENU_ID,
+				label: isEn ? "Reparse PDF with MinerU" : "使用 MinerU 重新解析 PDF",
+				l10nID: "zotero-mineru-menu-reparse-pdf",
+				getTasks: (selectedItems) => this.getAvailableTasks("parse", this.collectPDFTasks(selectedItems, { reparse: true })),
+				run: ({ window, selectedItems }) => this.handleParseCommand({ window, selectedItems, reparse: true }),
+				errorPrefix: isEn ? "Reparse failed" : "重新解析失败"
 			},
 			{
 				id: this.MARKDOWN_NOTE_MENU_ID,
@@ -412,30 +424,75 @@ ZoteroMineru = {
 		return null
 	},
 
-	collectPDFTasks(selectedItems) {
+	getParseResultKeys(source) {
+		return (source.getTags?.() || [])
+			.filter(({ tag }) => tag.startsWith(this.PARSE_RESULT_TAG_PREFIX))
+			.map(({ tag }) => tag.slice(this.PARSE_RESULT_TAG_PREFIX.length));
+	},
+
+	getParseSourceKey(result) {
+		let tag = result.getTags().find(({ tag }) => tag.startsWith(this.PARSE_SOURCE_TAG_PREFIX));
+		return tag?.tag.slice(this.PARSE_SOURCE_TAG_PREFIX.length);
+	},
+
+	hasParseResult(source, siblings) {
+		let resultKeys = [...this.getParseResultKeys(source), ...(source.relatedItems || [])];
+		for (let key of resultKeys) {
+			let result = Zotero.Items.getByLibraryAndKey?.(source.libraryID, key);
+			if (!result || result.deleted || !this.isMineruParseMarkdownAttachment(result)) continue;
+			let sourceKey = this.getParseSourceKey(result);
+			if (!sourceKey || sourceKey === source.key) return true;
+		}
+
+		let results = siblings.filter(item => !item.deleted && this.isMineruParseMarkdownAttachment(item));
+		if (source.key && results.some(result => this.getParseSourceKey(result) === source.key)) return true;
+		results = results.filter(result => !this.getParseSourceKey(result));
+		if (!results.length) return false;
+		if (source.key && results.some(result => result.relatedItems?.includes(source.key))) return true;
+
+		// Older results without a recorded source can be matched by their generated filename.
+		// Treat it as a match only when one sibling PDF fits and the result is unclaimed.
+		let pdfs = siblings.filter(item => item.isPDFAttachment());
+		let pdfKeys = new Set(pdfs.map(pdf => pdf.key));
+		let claimedResultKeys = new Set(pdfs.flatMap(pdf => [...this.getParseResultKeys(pdf), ...(pdf.relatedItems || [])]));
+		let stems = pdfs.map(pdf => [pdf.id, this.sanitizeFileName(this.getItemFileStem(pdf)).toLowerCase()]);
+		return results.some(result => {
+			if (claimedResultKeys.has(result.key) || result.relatedItems?.some(key => pdfKeys.has(key))) return false;
+			let name = this.fileStemFromPath(result.getFilePath?.() || result.getField?.("title")).toLowerCase();
+			let matches = stems.filter(([, stem]) => stem && name.endsWith(` - ${stem}`));
+			return matches.length === 1 && matches[0][0] === source.id;
+		});
+	},
+
+	collectPDFTasks(selectedItems, { reparse = false } = {}) {
 		let tasks = [];
 		let seenAttachmentIDs = new Set();
+		let siblingsByParent = new Map();
+		let getSiblings = (parentItem) => {
+			if (!parentItem) return [];
+			if (!siblingsByParent.has(parentItem.id)) {
+				siblingsByParent.set(parentItem.id, parentItem.getAttachments().map(id => Zotero.Items.get(id)).filter(Boolean));
+			}
+			return siblingsByParent.get(parentItem.id);
+		};
 
-		let addTask = (attachment, parentItem) => {
-			if (!attachment || seenAttachmentIDs.has(attachment.id)) return;
-			if (!attachment.isPDFAttachment()) return;
-			if (parentItem && (this.parentHasNoteWithTag(parentItem, "#MinerU-Parse") || this.parentHasAttachmentWithTag(parentItem, "#MinerU-Parse"))) return;
+		let addTask = (attachment, parentItem, siblings) => {
+			if (!attachment.isPDFAttachment() || attachment.deleted || seenAttachmentIDs.has(attachment.id)) return;
 			seenAttachmentIDs.add(attachment.id);
-			tasks.push({ attachment, parentItem });
+			if (this.hasParseResult(attachment, siblings) === reparse) tasks.push({ attachment, parentItem });
 		};
 
 		for (let item of selectedItems) {
 			if (item.isPDFAttachment()) {
 				let parentItem = item.parentItemID ? Zotero.Items.get(item.parentItemID) : null;
-				addTask(item, parentItem);
+				addTask(item, parentItem, getSiblings(parentItem));
 				continue;
 			}
 			if (!item.isRegularItem()) continue;
 
-			let attachmentIDs = item.getAttachments();
-			for (let attachmentID of attachmentIDs) {
-				let attachment = Zotero.Items.get(attachmentID);
-				addTask(attachment, item);
+			let siblings = getSiblings(item);
+			for (let attachment of siblings) {
+				addTask(attachment, item, siblings);
 			}
 		}
 
@@ -501,7 +558,7 @@ ZoteroMineru = {
 		return false;
 	},
 
-	async handleParseCommand({ window = null, selectedItems = null } = {}) {
+	async handleParseCommand({ window = null, selectedItems = null, reparse = false } = {}) {
 		let isEn = this.isEnglishLocale();
 		let settings = this.getSettings();
 		if (!settings.apiToken) {
@@ -512,9 +569,12 @@ ZoteroMineru = {
 		let items = selectedItems
 			|| window?.ZoteroPane?.getSelectedItems?.()
 			|| [];
-		let tasks = this.collectPDFTasks(items);
+		let tasks = this.collectPDFTasks(items, { reparse });
 		if (!tasks.length) {
-			this.showAlert(window, "MinerU", isEn ? "No parseable PDF attachment in the current selection." : "当前选择里没有可解析的 PDF 附件。");
+			let message = reparse
+				? (isEn ? "No previously parsed PDF in the current selection." : "当前选择里没有已解析的 PDF 附件。")
+				: (isEn ? "No parseable PDF attachment in the current selection." : "当前选择里没有可解析的 PDF 附件。");
+			this.showAlert(window, "MinerU", message);
 			return;
 		}
 		return this.runTaskBatch("parse", tasks, window, (available, skipped) =>
@@ -589,7 +649,7 @@ ZoteroMineru = {
 		progress.startCloseTimer(5000);
 		
 		if (warnings.length) {
-			this.showAlert(window, isEn ? "MinerU Link Notice" : "MinerU 关联提醒", warnings.join("\n"));
+			this.showAlert(window, isEn ? "MinerU Save Notice" : "MinerU 保存提醒", warnings.join("\n"));
 		}
 		if (failures.length) {
 			this.showAlert(window, isEn ? "MinerU Partial Failure" : "MinerU 部分失败", failures.slice(0, 10).join("\n"));
@@ -2323,19 +2383,29 @@ ZoteroMineru = {
 			title: `${settings.noteTitlePrefix || "MinerU Parse"} - ${this.getItemFileStem(attachment, "PDF")}`,
 			markdown: parsedResult.markdownText,
 			images: parsedResult.embeddedImages || [],
-			format: settings.outputFormat, imageMode: settings.imageMode, tag: "#MinerU-Parse", keepMarkdown: true
+			format: settings.outputFormat, imageMode: settings.imageMode, tag: "#MinerU-Parse", keepMarkdown: true,
+			sourceKey: attachment.key
 		});
+		let warnings = [];
+		try {
+			// Record the result even when visible Related Items links are disabled.
+			if (attachment.addTag(this.PARSE_RESULT_TAG_PREFIX + imported.key, 1)) await attachment.saveTx();
+		} catch (error) {
+			Zotero.logError(error);
+			try { await attachment.reload(["tags"], true); }
+			catch (reloadError) { Zotero.logError(reloadError); }
+			warnings.push(this.isEnglishLocale() ? "Attachment saved, but the source PDF record could not be updated" : "解析附件已保存，但未能更新源 PDF 的去重记录");
+		}
 		await this.tagResultParent(parentItem, "#MinerU-Parse");
-		let warning = null;
 		if (settings.parseLinkSourcePDF !== false) {
 			try {
 				await this.linkParseSource(attachment, imported);
 			} catch (error) {
 				Zotero.logError(error);
-				warning = "解析附件已保存，但关联失败";
+				warnings.push(this.isEnglishLocale() ? "Attachment saved, but PDF linking failed" : "解析附件已保存，但关联失败");
 			}
 		}
-		return { attachment: imported, warning };
+		return { attachment: imported, warning: warnings.join(" / ") || null };
 	},
 
 	async linkParseSource(source, parsed) {
@@ -2966,10 +3036,30 @@ ZoteroMineru = {
 	async readSourceMarkdown(attachment) {
 		let filePath = await attachment.getFilePath();
 		if (!filePath) throw new Error("MinerU 解析附件文件不存在");
-		if (/\.html?$/i.test(filePath)) filePath = filePath.replace(/\.html?$/i, ".md");
-		if (!/\.(md|markdown)$/i.test(filePath)) throw new Error("请选择 MinerU 解析 Markdown 或 HTML 附件");
+		let isHTML = /\.html?$/i.test(filePath);
+		if (!isHTML && !/\.(md|markdown)$/i.test(filePath)) throw new Error("请选择 MinerU 解析 Markdown 或 HTML 附件");
 		let bytes;
-		try { bytes = await IOUtils.read(filePath); }
+		try {
+			if (isHTML) {
+				let htmlPath = filePath;
+				let dir = PathUtils.parent(filePath);
+				let stablePath = PathUtils.join(dir, this.SOURCE_MARKDOWN_FILENAME);
+				filePath = filePath.replace(/\.html?$/i, ".md");
+				if (await IOUtils.exists(stablePath)) {
+					filePath = stablePath;
+				} else if (!(await IOUtils.exists(filePath))) {
+					// Older exports derived the companion filename from the page title.
+					let html = await IOUtils.readUTF8(htmlPath);
+					let title = html.match(/<title>([^<]+)<\/title>/i)?.[1];
+					if (title && html.includes('<script type="application/json" id="mineru-source">')) {
+						let entities = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
+						let basename = this.sanitizeFileName(title.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity) => entities[entity]));
+						if (basename) filePath = PathUtils.join(dir, basename + ".md");
+					}
+				}
+			}
+			bytes = await IOUtils.read(filePath);
+		}
 		catch (e) { throw new Error(`无法读取原始 Markdown：${filePath}。请重新解析 PDF。`); }
 		let markdown = new TextDecoder("utf-8").decode(bytes);
 		this.log(`Source Markdown: ${filePath}; characters: ${markdown.length}`);
@@ -3051,7 +3141,7 @@ ZoteroMineru = {
 		});
 	},
 
-	async saveDocumentAttachment({ libraryID, parentItem, title, markdown, images = [], format = "md", imageMode = "folder", tag, pairs = null, keepMarkdown = false, notice = "" }) {
+	async saveDocumentAttachment({ libraryID, parentItem, title, markdown, images = [], format = "md", imageMode = "folder", tag, pairs = null, keepMarkdown = false, notice = "", sourceKey = null }) {
 		if (format === "md") imageMode = "folder";
 		let fileMap = new Map();
 		let replaceImages = (text, mode = imageMode) => {
@@ -3100,7 +3190,7 @@ ZoteroMineru = {
 			imported = await Zotero.Attachments.importFromFile({ file: path, libraryID, parentItemID: parentItem?.id,
 				contentType: format === "html" ? "text/html" : "text/markdown", charset: "utf-8" });
 			if (companionMarkdown !== null) {
-				await IOUtils.writeUTF8(PathUtils.join(PathUtils.parent(await imported.getFilePath()), this.sanitizeFileName(title) + ".md"), companionMarkdown);
+				await IOUtils.writeUTF8(PathUtils.join(PathUtils.parent(await imported.getFilePath()), this.SOURCE_MARKDOWN_FILENAME), companionMarkdown);
 			}
 			if (fileMap.size) {
 				let dir = PathUtils.join(PathUtils.parent(await imported.getFilePath()), "images");
@@ -3108,6 +3198,7 @@ ZoteroMineru = {
 				for (let [name, bytes] of fileMap) await IOUtils.write(PathUtils.join(dir, name), bytes);
 			}
 			imported.addTag(tag, 0);
+			if (sourceKey) imported.addTag(this.PARSE_SOURCE_TAG_PREFIX + sourceKey, 1);
 			await imported.saveTx();
 			return imported;
 		} catch (error) {

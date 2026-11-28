@@ -23,7 +23,7 @@ function fixture() {
   m.materializeEmbeddedImagesForNote = async ({ contentHTML }) => ({ contentHTML });
   m.saveDocumentAttachment = async options => {
     if (failChildSave) throw Error('child save failed');
-    const child = { tags: new Set([options.tag]), options };
+    const child = { key: 'RESULT01', tags: new Set([options.tag]), options };
     children.push(child);
     events.push('child saved');
     return child;
@@ -34,7 +34,11 @@ function fixture() {
     addTag(tag, type) { assert.equal(type, 0); this.tags.add(tag); },
     async saveTx() { events.push('parent saved'); }
   };
-  const source = { libraryID: 1, getField: () => 'Paper.pdf' };
+  const source = {
+    libraryID: 1, getField: () => 'Paper.pdf', resultTags: new Map(),
+    addTag(tag, type) { this.resultTags.set(tag, type); return true; },
+    async saveTx() {}
+  };
   return { m, parent, source, children, events, context, fail() { failChildSave = true; } };
 }
 
@@ -76,6 +80,7 @@ for (const [name, tag, save] of cases) {
     await assert.rejects(() => save(f), /child save failed/);
     assert.deepEqual([...f.parent.tags], ['manual']);
     assert(!f.events.includes('parent saved'));
+    assert.equal(f.source.resultTags.size, 0);
   });
 }
 
