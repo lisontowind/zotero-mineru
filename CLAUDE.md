@@ -1,6 +1,6 @@
 # Zotero MinerU Plugin
 
-Zotero 8/9/10 插件，调用 MinerU 官方 API 解析 PDF，始终保存原始 Markdown，并支持可选 HTML、Markdown 转笔记、LLM 总结和翻译。本文描述 v0.1.75 的实现，包含强制 OCR、设置界面分区、可折叠高级参数与主题适配；版本号以 manifest.json 为准。
+Zotero 8/9/10 插件，调用 MinerU 官方 API 解析 PDF，始终保存原始 Markdown，并支持可选 HTML、Markdown 转笔记、LLM 总结和翻译。v0.1.76 支持按源 PDF 去重和重新解析，并保留 HTML 改名后读取原始 Markdown 的能力。版本号以 manifest.json 为准。
 
 ## 项目结构
 
@@ -100,12 +100,13 @@ Windows 缺少 Bash / bsdtar 时，可用 Python `zipfile` 按 `build-xpi.sh` �
 
 ### 菜单注册（双轨制）
 
-- **Zotero 8/9/10 MenuManager**（主路径）：`Zotero.MenuManager.registerMenu()` 注册 `ROOT_MENU_ID`，父菜单下包含解析、Markdown 转笔记、总结、翻译四个子项
+- **Zotero 8/9/10 MenuManager**（主路径）使用 `Zotero.MenuManager.registerMenu()` 注册 `ROOT_MENU_ID`，包含解析、重新解析、Markdown 转笔记、总结和翻译。
 - **XUL 回退**（旧版兼容）：`createXULElement("menu")` + `menupopup` + `popupshowing` 事件
 
-上下文菜单现在是一个父菜单 + 四个子菜单项：
+上下文菜单包含一个父菜单和五个子项。
 - `ROOT_MENU_ID`（"zotero-mineru-menu"）— 父菜单
 - `CONTEXT_MENU_ID`（"zotero-mineru-parse-pdf"）— PDF 解析
+- `REPARSE_MENU_ID`（"zotero-mineru-reparse-pdf"）用当前设置重新解析已有结果的源 PDF，保存一份新附件并保留旧结果。
 - `MARKDOWN_NOTE_MENU_ID`（"zotero-mineru-markdown-to-note"）— 将 `#MinerU-Parse` Markdown 附件转为 Zotero 笔记
 - `SUMMARY_MENU_ID`（"zotero-mineru-ai-summary"）— AI 总结
 - `TRANSLATE_MENU_ID`（"zotero-mineru-ai-translate"）— AI 翻译
@@ -154,20 +155,20 @@ Windows 缺少 Bash / bsdtar 时，可用 Python `zipfile` 按 `build-xpi.sh` �
 | `#MinerU-Translation` | 父文献条目及 Markdown / HTML 附件 | 完整翻译结果 |
 | `#MinerU-Translation-Partial` | 父文献条目及 Markdown / HTML 附件 | 部分译文，不阻止重新翻译 |
 
-`tagResultParent()` 在解析附件、解析笔记、总结笔记、翻译附件保存成功后统一添加对应父条目标签；解析还保留 `#MinerU-Parsed`。保留现有用户标签，无父条目的独立解析结果仍只标记自身。已有结果不自动补标，父条目标签仅用于检索，不参与防重复判断，也不随子条目删除而自动清除。
+`tagResultParent()` 在解析附件、解析笔记、总结笔记和翻译附件保存成功后添加对应父条目标签。解析还保留 `#MinerU-Parsed`。父条目标签用于检索。源 PDF 和解析附件使用含 Zotero 条目 key 的自动标签记录来源与结果，独立 PDF 及关闭 Related Item 关联时也能去重。
 
 ### 防重复机制
 
-- **解析**：`collectPDFTasks()` 检查父条目子附件或子笔记是否含 `#MinerU-Parse` 标签（兼容新旧格式），有则跳过
+- **解析和重新解析**共用 `collectPDFTasks()`。普通解析选择无有效结果的源 PDF，重新解析选择已有结果的源 PDF。已移入回收站或删除的结果不参与判断。旧附件通过 Zotero 关联或唯一匹配的生成文件名识别。存在歧义时仍可普通解析。
 - **Markdown 转笔记**：`collectMarkdownToNoteTasks()` 检查是否存在 `#MinerU-Parse` Markdown 附件，且父条目还没有 `#MinerU-Parse` 笔记
 - **总结**：`collectSummaryTasks()` 检查是否含 `#MinerU-Summary` 笔记，有则跳过
 - **翻译**：`collectTranslateTasks()` 检查是否含 `#MinerU-Translation` 附件，有则跳过
-- 用户删除对应附件/笔记或标签即可重新触发
+- 删除对应笔记或译文后可重新运行转笔记、总结或翻译。
 - 总结和翻译优先使用明确选中的解析附件，即使父条目也被选中；每个父条目仅创建一个任务。没有明确选择时采用父条目下第一个带解析标签的附件。
 
 ### 运行中任务保护
 
-- 四个 `handle*Command` 在收集任务后统一经过 `runTaskBatch()`，实际执行分别交给 `runParseTasks()`、`runMarkdownToNoteTasks()`、`runSummaryTasks()`、`runTranslateTasks()`；菜单及其他入口应始终调用 `handle*Command`。
+- 四个 `handle*Command` 在收集任务后统一经过 `runTaskBatch()`。解析和重新解析共用 `handleParseCommand()` 及源 PDF 的任务锁。
 - `activeTaskKeys` 在插件单例中跨 Zotero 窗口共享。Key 为操作类型 + Zotero 条目 ID：解析以源 PDF 为单位，总结/翻译以父条目为单位；转笔记有父条目时按父条目、独立附件按附件去重。
 - 首次异步操作或转笔记确认弹窗前，同步预留整个批次，含尚未开始的条目；预留持续到整个批次退出。重复选择也在批次内去重，同父条目的不同 PDF 仍可分别解析。
 - 重复触发时只执行未被占用的条目，在进度中报告跳过数量；全部被占用时提示等待。MenuManager 和 XUL 菜单共用过滤后的任务列表，重新展开时不启用仅含占用条目的同类操作。不同条目及不同操作可并行。
@@ -183,7 +184,7 @@ Windows 缺少 Bash / bsdtar 时，可用 Python `zipfile` 按 `build-xpi.sh` �
 6. 提取 Markdown → 解压 ZIP，`pickMarkdownEntry()` 选择 `.md` 文件（优先匹配原始文件名）
 7. `saveResultAsMarkdownAttachment()` 调用 `saveDocumentAttachment()` 保存：
    - Markdown 始终使用 `images/image-N.ext` 相对引用，图片保存在同目录 images 文件夹
-   - 默认注册 Markdown；开启 HTML 时只注册 HTML 主附件，并在同一存储目录保留同名 `.md` 和图片
+   - 默认注册 Markdown。开启 HTML 时注册 HTML 主附件，并在同一存储目录保留 `mineru-source.md` 和图片。
    - 文件夹 HTML 与 Markdown 共用 images；内嵌 HTML 将图片转为 data URI，但配套 Markdown 仍使用文件夹
    - 一次解析只调用一次 `Zotero.Attachments.importFromFile()`，附件标签为 `#MinerU-Parse`，父条目为 `#MinerU-Parse` 和 `#MinerU-Parsed`
    - 文件保存失败时清理未完成附件；临时输出目录在 finally 中清理
@@ -194,7 +195,7 @@ Parent Item (论文条目)
 ├── 原始 PDF (附件)
 ├── MinerU Parse - xxx.md 或 .html (一个主附件，tagged #MinerU-Parse)
 │   └── storage/<key>/
-│       ├── MinerU Parse - xxx.md
+│       ├── MinerU Parse - xxx.md 或 mineru-source.md
 │       ├── MinerU Parse - xxx.html  # 仅开启 HTML 时存在并作为主附件
 │       └── images/
 │           ├── image-1.png
@@ -211,7 +212,7 @@ Parent Item (论文条目)
 
 1. `getLLMSettings()` 校验 LLM 配置，验证额外 JSON 参数。
 2. `collectSummaryTasks()` 查找解析附件并按完整总结笔记去重，不再回退到解析笔记正文。
-3. `readSourceMarkdown()` 读取原始 Markdown：Markdown 主附件直接读取；HTML 主附件读取同目录同名 `.md`。文件缺失时明确报错，不读取 HTML 页面或内置源数据。
+3. `readSourceMarkdown()` 直接读取 Markdown 主附件。HTML 优先查找同目录的 `mineru-source.md`，再查找同名旧附件。已改名的旧 HTML 可用页面中的原始标题恢复配套 Markdown 文件名。发送给模型的正文始终来自 Markdown 文件。
 4. `removeLocalImageReferences()` 去掉本地图片引用，保留 Markdown 正文，不截断长文。
 5. `summarizeFullDocument()` 对不超过 60000 字符的正文直接总结；超出时按最多 50000 字符分段，优先沿换行切分且不切断 UTF-16 代理对。顺序总结每段，再汇总全部研究笔记；中间结果仍超预算时继续分层压缩（最多 6 轮），未缩短则明确报错。长文会增加模型请求次数和费用。
 6. POST `{llmApiBaseURL}/chat/completions`，每次请求 120 秒超时，temperature 0.3。各阶段保留目标语言、自定义系统提示词及额外 JSON 参数；分段和汇总阶段额外说明输入性质。
@@ -317,7 +318,7 @@ Parent Item (论文条目)
 设置保存先校验全部字段，再写入偏好；任何校验失败都不写入本次设置。数值必须为完整整数且符合界面最小/最大值，额外 JSON 不得覆盖 model/messages。错误字段带 `aria-invalid` 和红色轮廓，自动保存也显示错误但不抢焦点；显式保存会聚焦错误字段。校验通过后清除错误；两个连接测试均在校验失败时停止，避免使用旧配置。Token 和 LLM Key 保存前去除空白及 Bearer 前缀。
 
 MinerU 解析相关设置项补充：
-- **强制 OCR** — 默认关闭；位于 PDF 解析区域，忽略文字层并重新识别全部文字，用于乱码、错误上下标等问题，可能增加解析耗时。自动保存为布尔偏好 `forceOCR`；连接测试使用同一配置。仅影响后续解析，已有结果需删除解析子附件/笔记或移除其 `#MinerU-Parse` 标签后重新解析。
+- **强制 OCR**默认关闭。它忽略文字层并重新识别全部文字，用于乱码和错误上下标等问题，可能增加解析耗时。连接测试使用同一配置。对已有结果，可从源 PDF 的右键菜单触发重新解析。
 - Markdown 附件默认带图保存，不受设置开关影响
 - **转化笔记时带图** — 控制“Markdown 转笔记”菜单生成的 Zotero 笔记是否嵌图，默认关闭
 
@@ -354,7 +355,7 @@ git diff --check
 
 安全回归测试覆盖图片路径边界、危险/编码链接、DOMParser 失败时转义、设置校验零写入、数值范围、JSON 保留字段和连接测试阻断。用浏览器打开 `tests/html-safety.browser.html`，结果应显示 PASS；该测试使用真实 DOMParser 验证表格属性过滤，同时保留表格、基础格式、公式与正常链接。
 
-任务互斥回归测试覆盖四个命令的跨窗口重复执行、保存阶段保护、处理和保存失败后重试、尚未执行条目的批次预留、混合选择继续执行、不同操作并行、确认弹窗重入、取消与窗口异常后释放，以及菜单可用性恢复。输出格式测试的批处理模拟必须使用不同父条目 ID 表示不同文献。
+任务互斥回归测试覆盖四个命令的跨窗口重复执行、保存阶段保护、处理和保存失败后重试、尚未执行条目的批次预留、混合选择继续执行、不同操作并行、确认弹窗重入、取消与窗口异常后释放，以及菜单可用性恢复。解析回归覆盖同条目多个 PDF、独立 PDF、旧附件、关闭关联和重新解析。输出格式测试覆盖新旧 HTML 改名后读取原文。
 
 - 设置 XHTML 修改后检查 XML 结构；运行代码变更需执行相关回归测试。
 - 这些测试不能替代 Zotero 实际界面、附件打开、重启和同步验证。未实际验证时须明确说明，不能据模拟测试声称同步已通过。

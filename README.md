@@ -23,7 +23,7 @@ A Zotero 8/9/10 plugin that sends PDF attachments to the MinerU API, saves parse
 - Existing files remain unchanged; Markdown attachments from released v0.1.58 remain supported.
 - HTML formulas render offline to MathML using bundled KaTeX, including inline, display and bilingual output. Regenerate existing HTML to apply this. Invalid formulas remain visible with an error indicator.
 - Customize the AI summary Prompt in LLM settings; {{language}} uses the selected language. Clear and save to restore the default.
-- Expose all four actions under a single `MinerU` context submenu.
+- The `MinerU` context submenu provides parsing, reparsing, note conversion, summary, and translation.
 - Skip overlapping parse, note, summary and translation tasks across windows, including queued entries in a batch. Failed tasks and cancelled note conversions can be started again after the batch finishes.
 - Validate all settings before saving; highlight invalid fields and stop connectivity tests until they are corrected.
 - Filter unsafe links and active table content in the built-in HTML renderer; keep local image references within the attachment directory.
@@ -58,7 +58,7 @@ Settings are grouped into PDF Parsing, LLM Service, AI Summary, and AI Translati
 - `Timeout`
 - `Note Title Prefix`
 
-Force OCR applies to future parses with either model and may take longer. Existing attachments are not changed. To reparse a document, remove its previous parsed attachments/notes or their `#MinerU-Parse` tags, then run parsing again.
+Force OCR applies to future parses with either model and may take longer. After changing settings, select the source PDF and choose **Reparse PDF with MinerU** to create a new attachment alongside the previous result.
 
 ### LLM
 
@@ -86,6 +86,8 @@ Force OCR applies to future parses with either model and may take longer. Existi
 3. Open the `MinerU` submenu.
 4. Choose one of the following:
    - `Parse PDF with MinerU and Save as Attachment`
+   - `Reparse PDF with MinerU`
+   - `Convert MinerU Document to Note`
    - `Summarize with AI`
    - `Translate with AI`
 
@@ -94,7 +96,9 @@ Force OCR applies to future parses with either model and may take longer. Existi
 - Saved parse attachments/notes and their literature parent receive `#MinerU-Parse`; the parent also retains `#MinerU-Parsed`.
 - AI summaries are stored as child notes; both the note and its literature parent receive `#MinerU-Summary`.
 - AI translations use the selected Markdown or HTML format; both the attachment and its literature parent receive `#MinerU-Translation` for complete results or `#MinerU-Translation-Partial` for partial results.
-- Parent tags are added after the result is saved successfully. Existing results are not automatically backfilled. Duplicate detection still checks child attachments/notes, so removing a child result allows regeneration.
+- Standard parsing skips PDFs that already have a result. With multiple PDFs under one item, Parse and Reparse each process the eligible PDFs. Existing results can be recognized by Zotero relationships or an unambiguous generated filename.
+- Parsed HTML keeps its original Markdown as `mineru-source.md` in the attachment folder. Summaries and translations still work after renaming the HTML file, including existing attachments that saved the Markdown under its original filename.
+- Parent tags are added after the result is saved. Summary, translation, and note conversion still check their respective child results.
 - Markdown translations have their own images folder; HTML translations embed images. Neither depends on the source attachment's image files.
 - The MinerU timeout covers each request, including its response body, and the total polling period. Summary and translation requests use 120 and 180 seconds respectively. Timeouts abort the local request; a task already accepted remotely may still run or incur charges.
 - Result downloads only send the API token to the configured API's HTTPS origin, and authenticated downloads reject redirects. Third-party result URLs are downloaded anonymously.

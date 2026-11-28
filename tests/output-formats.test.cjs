@@ -12,6 +12,8 @@ const context = {
     writeUTF8: async (p, s) => files.set(p, new TextEncoder().encode(s)),
     write: async (p, bytes) => { if (failWrite) throw Error("disk full"); files.set(p, bytes); },
     read: async p => { if (!files.has(p)) throw Error("missing " + p); return files.get(p); },
+    async readUTF8(p) { return new TextDecoder().decode(await this.read(p)); },
+    exists: async p => files.has(p),
     remove: async () => {}
   },
   Zotero: {
@@ -178,10 +180,14 @@ async function run() {
   const before = serial;
   const item = await m.saveDocumentAttachment({libraryID:1,title:"parse",markdown,images:[image],format:"html",imageMode,keepMarkdown:true,tag:"#MinerU-Parse"});
   assert.equal(serial,before+1);
-  const htmlPath=await item.getFilePath(), mdPath=htmlPath.replace(/\.html$/,'.md');
+  const htmlPath=await item.getFilePath(), mdPath=path.join(path.dirname(htmlPath),'mineru-source.md');
   const md=new TextDecoder().decode(files.get(mdPath));
   assert(md.includes('images/image-1.png')); assert(!md.includes('base64'));
   assert(files.has(path.join(path.dirname(mdPath),'images/image-1.png')));
+  const renamedHTML=path.join(path.dirname(htmlPath),'Renamed result.html');
+  files.set(renamedHTML,files.get(htmlPath));
+  files.delete(htmlPath);
+  assert.equal((await m.readSourceMarkdown({getFilePath:()=>renamedHTML})).markdown,md);
  }
  // Exercise the full translation loop, including repeated retries and partial output.
  const saved=[], descriptions=[], alerts=[];
@@ -226,9 +232,12 @@ async function run() {
  await m.handleTranslateCommand();assert.equal(saved.length,0);
  // Reading an HTML main attachment uses its sibling Markdown, never its HTML body.
  sourceAttachment.getFilePath=()=>'/source.html';
- files.set('/source.html',new TextEncoder().encode('<html>SHOULD NOT TRANSLATE</html>'));
+ files.set('/source.html',new TextEncoder().encode('<html><head><title>source</title></head><body>SHOULD NOT TRANSLATE<script type="application/json" id="mineru-source">{"markdown":"Also not the original"}</script></body></html>'));
  calls=[];m.callLLMForTranslation=async text=>{calls.push(text);return 'translated '+text};
  await m.handleTranslateCommand();assert.deepEqual(calls,['A','B']);
+ files.set('/renamed.html',files.get('/source.html'));files.delete('/source.html');
+ sourceAttachment.getFilePath=()=>'/renamed.html';
+ calls=[];await m.handleTranslateCommand();assert.deepEqual(calls,['A','B']);
  sourceAttachment.getFilePath=()=>'/source.md';
  // Bilingual layout uses the same chunk budget as Markdown, not one request per paragraph.
  const longMarkdown=Array.from({length:217},(_,i)=>`Paragraph ${i} `+'x'.repeat(80)).join('\n\n');
@@ -267,18 +276,22 @@ async function run() {
  const chosen={parentItemID:9,isNote:()=>false,isRegularItem:()=>false,isAttachment:()=>true,getTags:()=>[{tag:'#MinerU-Parse'}]};
  context.Zotero.Items.get=id=>id===9?parentForCollection:id===1?source:partial;
  assert.equal(originalCollect.call(m,[parentForCollection,chosen])[0].mineruSource,chosen);
- // Summary uses sibling Markdown rather than HTML or embedded source metadata.
+ // Summary reads the original sibling Markdown after a legacy HTML filename changes.
  const originalSummaryCollect=m.collectSummaryTasks;
  parentForCollection.getNotes=()=>[];
  assert.equal(originalSummaryCollect.call(m,[parentForCollection,chosen])[0].mineruSource,chosen);
- sourceAttachment.getFilePath=()=>'/source.html';
+ sourceAttachment.getFilePath=()=>'/renamed.html';
  files.set('/source.md',new TextEncoder().encode('# Original Markdown\n\nUnique source text.'));
  m.collectSummaryTasks=()=>[{parentItem:parent,mineruSource:sourceAttachment,mineruSourceType:'attachment'}];
  let summaryInput=null,summarySaved=false;
  m.callLLMForSummary=async text=>{summaryInput=text;return 'Summary'};
  m.saveSummaryAsNote=async()=>{summarySaved=true};
+ files.set('/unrelated.md',new TextEncoder().encode('Unrelated Markdown'));
  await m.handleSummaryCommand();
  assert.equal(summaryInput,'# Original Markdown\n\nUnique source text.');assert(summarySaved);
+ files.set('/legacy/renamed.html',new TextEncoder().encode('<title>Legacy &amp; &lt;Paper&gt;</title><script type="application/json" id="mineru-source">{}</script>'));
+ files.set('/legacy/Legacy & _Paper_.md',new TextEncoder().encode('Legacy source'));
+ assert.equal((await m.readSourceMarkdown({getFilePath:()=>'/legacy/renamed.html'})).markdown,'Legacy source');
  // Long summaries cover the whole source and only save the final synthesis.
  const fullSource='A'.repeat(60000)+'\n\nTAIL FINDING';
  files.set('/source.md',new TextEncoder().encode(fullSource));
@@ -297,6 +310,7 @@ async function run() {
  files.delete('/source.md');summaryInput=null;summarySaved=false;
  await m.handleSummaryCommand();assert.equal(summaryInput,null);assert.equal(summarySaved,false);
  assert(alerts.at(-1).includes('原始 Markdown'));
+ files.delete('/unrelated.md');
  m.callLLMForTranslation=originalCall;
  console.log("PASS: parse companions, Markdown-only requests, output/image roundtrips, partial saves, retry/discard, batch continuation, settings and rollback.");
 
