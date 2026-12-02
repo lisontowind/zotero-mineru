@@ -16,10 +16,11 @@
 - 基于解析后的 Markdown / HTML 附件生成 AI 翻译。
 - 长文翻译支持分段、限流并发、自动重试，以及失败段落二次确认重试。
 - 翻译临时错误重试前会退避等待并参考服务端 Retry-After；认证等永久错误不自动重试。总结和翻译拒绝模型明确报告的截断或未完成回复。
-- 兼容 JSON、带 BOM 或外层代码围栏的 JSON，以及网关返回的 SSE；流式响应提前结束、数据损坏或原生完成状态报告截断时拒绝保存完整结果。译文中的代码块和字面 think 标签保持完整，包含多个 JSON 数组的歧义回复会触发重试。
-- 翻译时图片引用保留在本地，在图片位置拆分文字。同一分块的文字片段批量请求，返回后按原顺序插回图片，不要求模型保留图片标识；文字片段数量不匹配时重试。
+- 兼容 JSON、带 BOM 或外层代码围栏的 JSON，以及网关返回的 SSE。流式响应提前结束、数据损坏或服务报告截断时拒绝保存完整结果。包含多个 JSON 值的歧义回复会触发重试。
+- 翻译时在本地保护公式、代码、可识别的数值和引用、链接目标、表格结构和图片。每个分块批量请求带编号的文字片段，按原顺序恢复。分片或占位符缺失、重复或损坏时自动重试。译文允许出现普通数字，例如用 `3` 翻译 `three`。
+- 「语义复核」默认关闭。开启后，每个含正文且通过本地校验的分块多一次模型请求，检查漏译、误译和术语，可能增加耗时和 API 费用。
 - 翻译可保存为 Markdown（默认，图片放入 `images/`）或单文件 HTML（内嵌图片）。模型仅翻译 Markdown，HTML 在本地生成。HTML 支持双栏对照；Markdown 仅保存译文，但保留双栏偏好。
-- 失败后可重试、保存已完成译文或放弃。部分结果注明完成段数，失败位置保留原文并标注“未翻译”（双栏在译文栏标注）。部分附件使用 `#MinerU-Translation-Partial` 标签，不阻止再次翻译；不支持跨任务续译。
+- 失败后可重试、保存部分译文或放弃。保存时，失败分块的可读译文以引述框保留，标注“未通过校验的译文”。无可读草稿时展示原文并标注“未翻译”。双栏左侧保留原文，右侧展示草稿或“未翻译”。部分附件使用 `#MinerU-Translation-Partial` 标签，可再次翻译。
 - 已有文件不自动转换，兼容正式版 v0.1.58 的 Markdown 附件。
 - HTML 使用内置 KaTeX 将公式渲染为 MathML，支持离线查看行内、独立及双栏中的公式；已有 HTML 需重新生成。无效公式保留源码并标示错误。
 - LLM 设置支持自定义 AI 总结 Prompt，{{language}} 替换为所选语言；清空并保存恢复默认。
@@ -68,9 +69,10 @@
 - `Summary Language`
 - `Summary Extra JSON Params`
 - `Translate Language`
-- `Translate Chunk Size`
+- `Translate Chunk Size` 可填 0 按 Markdown 段落或块逐段翻译，或填正数按字符预算合并短段落。超长段落保持完整。
 - `Translate Concurrency`
 - `Translate Retry Count`
+- `Review translation for accuracy`（语义复核）
 - `Translate Extra JSON Params`
 
 `Summary Extra JSON Params` 会作为 JSON 对象直接合并进总结接口请求体，可用于 `{"enable_thinking": true}` 这类模型专属参数。`model` 和 `messages` 属于保留字段，不能在这里覆盖。

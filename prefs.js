@@ -21,4 +21,5 @@ pref("extensions.zotero-mineru.translateLanguage", "中文");
 pref("extensions.zotero-mineru.translateChunkSize", 20000);
 pref("extensions.zotero-mineru.translateConcurrency", 3);
 pref("extensions.zotero-mineru.translateRetryCount", 2);
+pref("extensions.zotero-mineru.translateSemanticReview", false);
 pref("extensions.zotero-mineru.translateRequestJSON", "");

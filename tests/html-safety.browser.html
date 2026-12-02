@@ -6,7 +6,7 @@
 <script src="../mineru.js"></script>
 <script src="../vendor/katex/katex.min.js"></script>
 <script>
-try {
+(async () => { try {
   const m = ZoteroMineru;
   m.mathRenderer = katex;
   const assert = (condition, message) => { if (!condition) throw Error(message); };
@@ -37,8 +37,20 @@ try {
     assert(!output.querySelector('[onerror],object,a[href]'), 'malformed and encoded input filtered');
     assert(!output.querySelector('img[src*=".."]'), 'local images stay in the attachment directory');
   }
-  document.getElementById('result').textContent = 'PASS: native DOM table sanitization, safe formatting, math, links and encoded attacks';
+  const source = '<table><caption>Findings</caption><tbody><tr><td colspan="2">Significant at $p<0.05$ &amp; higher</td></tr></tbody></table>';
+  m.requestTranslationContent = async (_settings, _prompt, request) => JSON.stringify({
+    segments: JSON.parse(request).segments.map(({id, text}) => ({
+      id, text: text.replace('Findings', '研究结果').replace('Significant at', '有显著性').replace('higher', '更高')
+    }))
+  });
+  const translated = await m.callLLMForTranslation(source, '中文', {}, 1, 1);
+  const rendered = new DOMParser().parseFromString(m.renderDocumentBody(translated), 'text/html');
+  assert(rendered.querySelector('caption').textContent === '研究结果', 'translated table caption');
+  const cell = rendered.querySelector('td[colspan="2"]');
+  assert(cell.textContent.includes('有显著性') && cell.textContent.includes('& 更高'), 'translated cell with intact entity');
+  assert(cell.querySelector('math').textContent.includes('0.05'), 'translated table formula rendered');
+  document.getElementById('result').textContent = 'PASS: native DOM table sanitization, math and translated table rendering';
 } catch (error) {
   document.getElementById('result').textContent = 'FAIL: ' + error.stack;
-}
+} })();
 </script>

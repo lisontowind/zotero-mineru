@@ -187,12 +187,22 @@
 					</menupopup></menulist>
 				</html:div>
 			</html:div>
+			<html:div class="mineru-options">
+				<html:label class="mineru-option" for="mineru-translate-semantic-review">
+					<html:input id="mineru-translate-semantic-review" type="checkbox" aria-labelledby="mineru-translate-semantic-review-label" aria-describedby="mineru-translate-semantic-review-help" />
+					<html:span class="mineru-option-copy">
+						<html:span id="mineru-translate-semantic-review-label" class="mineru-option-title" data-l10n-id="mineru-pref-translate-semantic-review">语义复核</html:span>
+						<html:span id="mineru-translate-semantic-review-help" class="mineru-help" data-l10n-id="mineru-pref-translate-semantic-review-help">逐段对照原文检查译文。每段增加一次模型请求，可能增加耗时和 API 费用。</html:span>
+					</html:span>
+				</html:label>
+			</html:div>
 			<html:details class="mineru-advanced">
 				<html:summary data-l10n-id="mineru-pref-translate-advanced">分段、并发与请求参数</html:summary>
 				<html:div class="mineru-grid mineru-grid-three">
 					<html:div class="mineru-field">
 						<html:label for="mineru-translate-chunk-size" data-l10n-id="mineru-pref-translate-chunk-size">翻译分段字符数</html:label>
-						<html:input id="mineru-translate-chunk-size" type="number" min="5000" max="60000" step="1000" />
+						<html:input id="mineru-translate-chunk-size" type="number" min="0" max="60000" step="1" aria-describedby="mineru-translate-chunk-size-help" />
+						<html:span id="mineru-translate-chunk-size-help" class="mineru-help" data-l10n-id="mineru-pref-translate-chunk-size-help">填 0 时按 Markdown 段落或块逐段翻译。正数是合并短段落的字符预算，长段落保持完整。</html:span>
 					</html:div>
 					<html:div class="mineru-field">
 						<html:label for="mineru-translate-concurrency" data-l10n-id="mineru-pref-translate-concurrency">翻译并发请求数</html:label>

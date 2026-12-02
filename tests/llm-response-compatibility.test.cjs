@@ -14,7 +14,10 @@ function harness(body) {
       requests.push({url,options});
       return {
         ok:true,status:200,
-        text:async()=>typeof body === 'string' ? body : JSON.stringify(body),
+        text:async()=>{
+          const result = typeof body === 'function' ? body(JSON.parse(options.body)) : body;
+          return typeof result === 'string' ? result : JSON.stringify(result);
+        },
         json:async()=>body
       };
     }
@@ -25,14 +28,19 @@ function harness(body) {
   }
   return {context,requests,m:context.ZoteroMineru,p:context.ZoteroMineruPreferences};
 }
-function operations(h) {
+function operations(h, extractOnly = false) {
   return [
     () => h.m.callLLMForSummary('Source',settings,'English'),
-    () => h.m.callLLMForTranslation('Source','English',settings,1,1),
+    () => extractOnly
+      ? h.m.requestTranslationContent(settings,'Translate','Source')
+      : h.m.callLLMForTranslation('Source','English',settings,1,1),
     async () => (await h.p.sendLLMTestRequest({
       endpoint:settings.apiBaseURL+'/chat/completions',apiKey:settings.apiKey,payload:{model:settings.model}
     })).reply
   ];
+}
+function translationReply(...texts) {
+  return JSON.stringify({segments:texts.map((text,index)=>({id:'s'+(index+1),text}))});
 }
 const partial = 'data: {"choices":[{"index":0,"delta":{"content":"Partial"}}]}\n\n';
 for (const [name,body] of [
@@ -60,7 +68,7 @@ test('SSE handles multiline events, CRLF, usage records and multiple choices',as
     'data: {"choices":[],"usage":{"total_tokens":2}}','',
     'data: [DONE]',''
   ].join('\r\n');
-  for(const run of operations(harness(body))) assert.equal(await run(),'Complete answer');
+  for(const run of operations(harness(body),true)) assert.equal(await run(),'Complete answer');
 });
 
 test('SSE accepts explicit finish reasons and legacy DONE-only termination',async () => {
@@ -68,7 +76,7 @@ test('SSE accepts explicit finish reasons and legacy DONE-only termination',asyn
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
     'data: [DONE]\n\n'
   ]) {
-    for(const run of operations(harness(partial+ending))) assert.equal(await run(),'Partial');
+    for(const run of operations(harness(partial+ending),true)) assert.equal(await run(),'Partial');
   }
 });
 
@@ -93,27 +101,29 @@ test('native completed responses preserve every text part and exclude thinking',
     {choices:[{finish_reason:'end_turn',message:{content:[{type:'text',text:'First '},{type:'text',text:'second'}]}}]},
     {response:'First second',done:true,done_reason:'stop'}
   ]) {
-    for(const run of operations(harness(body))) assert.equal(await run(),'First second');
+    for(const run of operations(harness(body),true)) assert.equal(await run(),'First second');
   }
 });
 
-test('image-separated translation preserves code fences and quoted brackets in JSON strings',async () => {
+test('image-separated translation preserves local code fences and quoted brackets in JSON strings',async () => {
   const marker='zotero-mineru-image://img-1';
-  const source='Before image\n\n![Figure]('+marker+')\n\nAfter image';
-  const translations=['Code:\n```python\nprint("array [1, 2]")\n```\nPath C:\\temp','Last paragraph [ok]'];
-  const json=JSON.stringify(translations);
+  const code='```python\nprint("array [1, 2]")\n```';
+  const source='Before image\n\n'+code+'\n\n![Figure]('+marker+')\n\nAfter image';
+  const translations=['Path "C:\\temp"','Last paragraph [ok]'];
+  const json=translationReply(...translations);
   for(const content of [json,'Here is [not JSON]:\n```json\n'+json+'\n```\nEnd [note]']) {
     const {m}=harness({choices:[{finish_reason:'stop',message:{content}}]});
     const result=await m.callLLMForTranslation(source,'English',settings,1,1);
     assert(result.includes(translations[0]));
     assert(result.includes(translations[1]));
     assert(result.includes(marker));
+    assert(result.includes(code));
   }
 });
 
 test('connection test accepts valid JSON whose reply contains HTML markup',async () => {
   const content='Example <html> markup and <!DOCTYPE html>';
-  for(const run of operations(harness({choices:[{finish_reason:'stop',message:{content}}]}))) {
+  for(const run of operations(harness({choices:[{finish_reason:'stop',message:{content}}]}),true)) {
     assert.equal(await run(),content);
   }
 });
@@ -124,7 +134,7 @@ test('literal think elements survive in inline code, fenced code and ordinary pr
     'Example XML:\n```xml\n<think>literal paper content</think>\n```\nEnd.',
     'The paper discusses <think>literal content</think> in its method.'
   ]) {
-    for(const run of operations(harness({choices:[{finish_reason:'stop',message:{content}}]}))) {
+    for(const run of operations(harness({choices:[{finish_reason:'stop',message:{content}}]}),true)) {
       assert.equal(await run(),content);
     }
   }
@@ -133,7 +143,7 @@ test('literal think elements survive in inline code, fenced code and ordinary pr
 test('leading thinking is removed without deleting literal examples in the final answer',async () => {
   const final='Example: `<think>literal content</think>`.';
   const content=' \n<think>reasoning</think>\n<think>more reasoning</think>\n'+final;
-  for(const run of operations(harness({choices:[{finish_reason:'stop',message:{content}}]}))) {
+  for(const run of operations(harness({choices:[{finish_reason:'stop',message:{content}}]}),true)) {
     assert.equal(await run(),final);
   }
 });
@@ -146,10 +156,10 @@ test('reasoning-only replies are rejected instead of saved as complete output',a
 
 test('batch translation preserves think tags inside JSON string values',async () => {
   const marker='zotero-mineru-image://img-1';
-  const source='Before\n\n![Figure]('+marker+')\n\nAfter';
+  const source='Before <think>literal source</think> end\n\n![Figure]('+marker+')\n\nAfter';
   const translated=['First <think>literal content</think> end','Second'];
   for(const prefix of ['', '<think>actual reasoning</think>\n']) {
-    const content=prefix+JSON.stringify(translated);
+    const content=prefix+translationReply('First ⟦M0:1⟧literal content⟦M0:2⟧ end','Second');
     const {m}=harness({choices:[{finish_reason:'stop',message:{content}}]});
     const result=await m.callLLMForTranslation(source,'English',settings,1,1);
     assert(result.includes(translated[0]));
@@ -158,22 +168,23 @@ test('batch translation preserves think tags inside JSON string values',async ()
   }
 });
 
-test('ambiguous translation arrays are rejected so labels cannot become saved translations',async () => {
+test('ambiguous translation JSON is rejected so examples cannot become saved translations',async () => {
   const source='Before\n\n![Figure](zotero-mineru-image://img-1)\n\nAfter';
+  const reply=translationReply('译文一','译文二');
   for(const content of [
-    'The labels ["left", "right"] correspond to these fragments: ["译文一", "译文二"].',
-    '```json\n["example one","example two"]\n```\n```json\n["译文一","译文二"]\n```'
+    'The labels ["left", "right"] correspond to these fragments: '+reply,
+    '```json\n'+translationReply('Example one','Example two')+'\n```\n```json\n'+reply+'\n```'
   ]) {
     const {m}=harness({choices:[{finish_reason:'stop',message:{content}}]});
-    await assert.rejects(m.callLLMForTranslation(source,'中文',settings,1,1),/格式无效/);
+    await assert.rejects(m.callLLMForTranslation(source,'中文',settings,1,1),{code:'TRANSLATION_FORMAT'});
   }
 });
 
-test('a malformed enclosing array cannot be replaced with a valid nested array',async () => {
-  const content='Result: [invalid, ["wrong one","wrong two"]]';
+test('a malformed enclosing array cannot be replaced with a valid nested translation object',async () => {
+  const content='Result: [invalid, '+translationReply('Wrong one','Wrong two')+']';
   const {m}=harness({choices:[{finish_reason:'stop',message:{content}}]});
   await assert.rejects(m.callLLMForTranslation('Before\n\n![Fig](zotero-mineru-image://img-1)\n\nAfter',
-    'English',settings,1,1),/格式无效/);
+    'English',settings,1,1),{code:'TRANSLATION_FORMAT'});
 });
 
 test('chat endpoint normalization preserves query parameters, fragments and slash-valued parameters',() => {
@@ -210,7 +221,10 @@ test('LLM settings readers preserve trailing slashes belonging to query paramete
 test('summary, translation and both connection checks send to the correctly normalized URL',async () => {
   const base='https://proxy.example/v1/?api-version=test&route=https://upstream.example/';
   const expected='https://proxy.example/v1/chat/completions?api-version=test&route=https://upstream.example/';
-  const h=harness({choices:[{finish_reason:'stop',message:{content:'OK'}}]});
+  const h=harness(payload=>({choices:[{finish_reason:'stop',message:{
+    content:payload.messages[0].content.startsWith('You are a professional academic translator')
+      ? translationReply('OK') : 'OK'
+  }}]}));
   const prefs=new Map([
     ['extensions.zotero-mineru.llmApiBaseURL',base],
     ['extensions.zotero-mineru.llmApiKey','TEST'],

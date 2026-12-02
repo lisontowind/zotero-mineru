@@ -28,6 +28,9 @@ function pendingUntilAborted(signal, onAbort = () => {}) {
   });
 }
 const settings = { apiBaseURL: 'https://api.example/v4', apiKey: 'LLM_TEST', model: 'test' };
+function translationReply(...texts) {
+  return JSON.stringify({ segments: texts.map((text, index) => ({ id: 's' + (index + 1), text })) });
+}
 
 test('third-party download failures never receive a token', async () => {
   const { m, requests } = harness(async () => response(403, 'forbidden'));
@@ -180,7 +183,7 @@ test('a timed out translation is aborted before its retry starts', { timeout: 20
   const { m } = harness(async (_url, options) => {
     assert.equal(active, 0);
     attempts++;
-    if (attempts === 2) return response(200, { choices: [{ message: { content: 'complete' } }] });
+    if (attempts === 2) return response(200, { choices: [{ message: { content: translationReply('complete') } }] });
     active++;
     return pendingUntilAborted(options.signal, () => { active--; });
   });
@@ -210,7 +213,7 @@ test('HTTP errors retain status and Retry-After, with backoff only between attem
   let calls = 0;
   const { m, delays } = harness(async () => ++calls === 1
     ? response(429, 'rate limited', { 'Retry-After': '5' })
-    : response(200, { choices: [{ finish_reason: 'stop', message: { content: '译文' } }] }));
+    : response(200, { choices: [{ finish_reason: 'stop', message: { content: translationReply('译文') } }] }));
   const result = await m.translateChunkWithRetry({ chunkText: 'Source', chunkIndex: 0,
     totalChunks: 1, autoRetryCount: 2,
     translateChunk: text => m.callLLMForTranslation(text, '中文', settings, 1, 1) });
@@ -249,7 +252,11 @@ test('both LLM operations reject truncated and otherwise incomplete responses', 
     await assert.rejects(m.callLLMForTranslation('Source', '中文', settings, 1, 1), e => e.code === 'LLM_INCOMPLETE');
   }
   for (const reason of ['stop', undefined]) {
-    const { m } = harness(async () => response(200, { choices: [{ finish_reason: reason, message: { content: 'complete' } }] }));
+    const { m } = harness(async (_url, options) => {
+      const prompt = JSON.parse(options.body).messages[0].content;
+      const content = prompt.startsWith('You are a professional academic translator') ? translationReply('complete') : 'complete';
+      return response(200, { choices: [{ finish_reason: reason, message: { content } }] });
+    });
     assert.equal(await m.callLLMForSummary('Source', settings, '中文'), 'complete');
     assert.equal(await m.callLLMForTranslation('Source', '中文', settings, 1, 1), 'complete');
   }
@@ -257,9 +264,9 @@ test('both LLM operations reject truncated and otherwise incomplete responses', 
 
 test('truncated chunks remain failures while completed chunks are retained', async () => {
   const { m } = harness(async (_url, options) => {
-    const text = JSON.parse(options.body).messages[1].content;
+    const text = JSON.parse(JSON.parse(options.body).messages[1].content).segments[0].text;
     return response(200, { choices: [{ finish_reason: text === 'B' ? 'length' : 'stop',
-      message: { content: text === 'B' ? 'incomplete' : 'translated A' } }] });
+      message: { content: text === 'B' ? 'incomplete' : translationReply('translated A') } }] });
   });
   const result = await m.translateChunksWithConcurrency({ chunks: ['A', 'B'], concurrency: 2,
     autoRetryCount: 1, translateChunk: text => m.callLLMForTranslation(text, '中文', settings, 1, 2) });
@@ -268,6 +275,20 @@ test('truncated chunks remain failures while completed chunks are retained', asy
   assert.equal(result.failures.length, 1);
   assert.equal(result.failures[0].chunkIndex, 1);
   assert.equal(result.failures[0].error.code, 'LLM_INCOMPLETE');
+  assert.match(m.buildFailedChunkSummary(result.failures), /(?:Section 2\/2.*output was truncated|第 2\/2 段.*输出被截断)/);
+});
+
+test('truncated native and streaming replies retain complete draft records without passing validation', async () => {
+  const draft = '{"segments":[{"id":"s1","text":"保留现有译文"},{"id":"s2","text":"没有结束';
+  const native = { choices: [{ finish_reason: 'length', message: { content: draft } }] };
+  const sse = 'data: ' + JSON.stringify({ choices: [{ delta: { content: draft } }] }) + '\n\n';
+  for (const reply of [native, sse]) {
+    const { m } = harness(async () => response(200, reply));
+    const drafts = [];
+    await assert.rejects(m.callLLMForTranslation('Source one\n\nSource two', '中文', settings, 1, 1, text => drafts.push(text)),
+      { code: 'LLM_INCOMPLETE' });
+    assert.deepEqual(drafts, ['保留现有译文']);
+  }
 });
 
 test('summary chunks preserve the whole source, including giant paragraphs and Unicode', () => {
@@ -380,23 +401,22 @@ test('callLLMForSummary throws informative error when server returns invalid JSO
   );
 });
 
-test('callLLMForTranslation succeeds with SSE stream, BOM, and conversational JSON array wrapping', async () => {
+test('callLLMForTranslation succeeds with SSE stream, BOM, and conversational JSON wrapping', async () => {
   // SSE stream translation
-  const sseBody = [
-    'data: {"id":"1","choices":[{"delta":{"content":"# 译文\\n"}}]}',
-    'data: {"id":"2","choices":[{"delta":{"content":"主要发现如下。"}}]}',
-    'data: [DONE]'
-  ].join('\n\n');
+  const translation = translationReply('译文', '主要发现如下。');
+  const sseBody = '\uFEFF' + [translation.slice(0, 16), translation.slice(16)]
+    .map(content => 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }))
+    .concat('data: [DONE]').join('\n\n');
   const { m: mSse, requests } = harness(async () => response(200, sseBody));
-  const res = await mSse.callLLMForTranslation('Source markdown', '中文', settings, 1, 1);
+  const res = await mSse.callLLMForTranslation('# Source heading\nMain findings.', '中文', settings, 1, 1);
   assert.equal(res, '# 译文\n主要发现如下。');
   const sentPayload = JSON.parse(requests[0].body);
   assert.equal(sentPayload.stream, false);
 
-  // Batch translation with conversational text wrapping JSON array
+  // Batch translation with conversational text wrapping the JSON object
   const imageMarker = 'zotero-mineru-image://img-1';
-  const textWithImage = `Paragraph 1\n\n![Figure](${imageMarker})\n\nParagraph 2`;
-  const chattyReply = 'Here is the translated JSON:\n```json\n["第一段", "第二段"]\n```\nHope this helps!';
+  const textWithImage = `First paragraph\n\n![Figure](${imageMarker})\n\nSecond paragraph`;
+  const chattyReply = 'Here is the translated JSON:\n```json\n' + translationReply('第一段', '第二段') + '\n```\nHope this helps!';
   const { m: mBatch } = harness(async () => response(200, { choices: [{ finish_reason: 'stop', message: { content: chattyReply } }] }));
   const batchRes = await mBatch.callLLMForTranslation(textWithImage, '中文', settings, 1, 1);
   assert(batchRes.includes('第一段'));

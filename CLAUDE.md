@@ -139,9 +139,10 @@ Windows 缺少 Bash / bsdtar 时，可用 Python `zipfile` 按 `build-xpi.sh` �
 | translateMode | string | `translation` | translation 或 bilingual；双栏仅在 HTML 下生效 |
 | translateRequestJSON | string | 空 | 翻译额外 JSON 参数，不得覆盖 model / messages |
 | translateLanguage | string | `中文` | AI 翻译目标语言 |
-| translateChunkSize | int | 20000 | 翻译分段字符数（长文分段翻译） |
+| translateChunkSize | int | 20000 | 0 表示逐段翻译，正数表示段落合并的字符预算 |
 | translateConcurrency | int | 3 | 翻译并发请求数（建议 1-4，过高可能触发限流） |
 | translateRetryCount | int | 2 | 每段翻译自动重试次数，超出后再询问是否只重试失败段 |
+| translateSemanticReview | bool | false | 每个含正文的分块校验通过后，额外请求已配置模型对照原文 |
 
 `apiToken` 有 legacy `apiKey` 回退逻辑。
 
@@ -223,11 +224,11 @@ Parent Item (论文条目)
 1. 校验 LLM 配置和额外 JSON 参数；`collectTranslateTasks()` 按完整翻译标签去重，部分译文不阻止重试。
 2. 使用与总结共用的 `readSourceMarkdown()` 读取原始 Markdown。不要从 HTML 页面、HTML 内置源数据或笔记生成翻译输入。
 3. `inlineStoredImagesInMarkdownAttachment()` 在本地读取图片字节，并将引用规范化为内部标识。方法名虽含 inline，这些图片数据并不发送给模型。
-4. `splitMarkdownIntoChunks()` 按字符预算合并段落。Markdown、仅译文 HTML、双栏 HTML 使用同一分块策略，不能为双栏改成每自然段一个请求。
+4. `splitMarkdownIntoChunks()` 逐段翻译或按字符预算合并段落。Markdown、仅译文 HTML、双栏 HTML 使用同一分块策略。
 5. 限流并发调用 `callLLMForTranslation()`，默认并发 3，请求超时 180 秒。临时错误自动重试前等待指数退避（1 秒起、±20% 抖动、基数最多 30 秒），同时考虑 Retry-After（秒数或 HTTP 日期，上限 120 秒）；除 408/425/429 外的 4xx 不自动重试，最后一次失败后不再等待。失败记录保留实际尝试次数。
-6. 成功结果按索引保留；自动重试耗尽后，等当前批次结束再提供“重试失败段落 / 保存已完成译文 / 放弃”。仅重试失败分块；无成功译文时不显示保存选项，关闭弹窗等同放弃。
+6. 成功结果和最近可读的失败草稿分别按分块保留。自动重试耗尽后提供“重试失败段落 / 保存部分译文 / 放弃”。有成功译文或可读草稿时可保存，关闭弹窗等同放弃。
 7. 按原分块顺序合成结果并保存。`saveTranslationAsMarkdownAttachment()` 名称沿用历史，但实际支持 Markdown 和 HTML。
-8. 部分结果标题和正文顶部注明“未完成”和完成段数，标签为 `#MinerU-Translation-Partial`。失败位置保留原文并标注；双栏左侧为原文，右侧仅标“未翻译”。
+8. 部分结果标明通过校验的段数，标签为 `#MinerU-Translation-Partial`。失败草稿作为字面文本放入引述框并标注。无可读草稿时保留原文并标注“未翻译”。双栏左侧为原文，右侧为草稿引述框或“未翻译”。
 9. 保存部分结果后继续下一篇文献，最终分别报告完整、部分保存和失败数量。不实现跨任务续译，不自动删除部分附件。
 
 ### 网络超时与 LLM 完整性
@@ -238,23 +239,21 @@ Parent Item (论文条目)
 - 总结、翻译及设置页 LLM 测试均校验完成状态：OpenAI finish_reason、Gemini finishReason 和 Ollama done_reason 支持大小写规范化，只接受 stop / end_turn / stop_sequence；length / MAX_TOKENS、安全过滤及 done=false 均拒绝。普通 JSON 仍兼容未提供完成原因的服务。Gemini 多个正文 part 合并，thought part 不保存。
 - LLM URL 可填写 Base URL 或完整 /chat/completions 地址；仅规范化 URL pathname，保留查询参数和 fragment，设置读取层不得裁剪查询参数值末尾的斜杠。总结、翻译和设置页连接测试共用相同的地址处理规则。
 - 请求默认 stream=false，接受 JSON、带 BOM / 外层代码围栏的 JSON，以及网关返回的 OpenAI 风格 SSE。SSE 按事件合并 data 行，要求明确 finish_reason 或 [DONE]，损坏事件、错误事件和结束后追加数据均报错，禁止把残缺内容当作完整结果。忽略其他 choice 与 usage 事件；只移除响应开头连续成对的 think 推理前缀，保留正文、Markdown 代码和 JSON 字符串内部的字面标签。
-- 截断译文进入现有分段重试和部分保存流程，截断内容本身不作为成功分块保留；不声称能检测模型未报告的内容遗漏。
+- 截断译文进入现有分段重试和部分保存流程。可从截断响应中恢复的正文或完整文字记录只用于失败草稿。
 
-### 图片隔离与文字批量翻译
+### 翻译内容保护与复核
 
-- `prepareTranslationText()` 在图片位置拆开文字，将图片语法和内部标识保留在本地，并记录文字前后空白。
-- 无图片分块直接请求和返回 Markdown；含图片分块把文字片段作为 JSON 字符串数组一次发送，要求返回同序同数量的 Markdown 字符串数组。
-- 一个分块内有多张图也只发一次请求；纯图片分块直接原样返回，不调用模型。
-- 返回数组格式、数量和非空字符串校验通过后，在本地按原位置插回图片；校验失败走现有重试流程。
-- 批量译文先直接解析完整 JSON；有说明文字或外层代码围栏时，单次扫描并只接受唯一完整的外层 JSON 数组。多个有效数组、未闭合数组或只能从损坏外层提取的嵌套数组均拒绝并进入现有重试流程，禁止把示例或说明标签当作译文。JSON 字符串内部的代码围栏、think 标签、引号、反斜杠和方括号属于译文，必须保留。
-- 图片引用、内部标识和 Base64 均不应出现在模型输入中；禁止回到要求模型原样保留图片标识的方案。
+- `prepareTranslationText()` 将段落、标题、列表项和表格单元格拆成带 ID 的文字单元。图片、代码围栏、独立公式及表格结构在本地保留。行内公式、代码、数值、编号引用和链接目标用占位符保护，按原值恢复。代码和公式里的图片示例按字面处理。
+- 含正文的分块一次发送 `{"segments":[{"id":"s1","text":"…"}]}`，只包含可译内容和占位符。仅含受保护内容的分块直接原样返回。图片引用、内部标识和 Base64 均不进入模型输入。
+- 译文接受单个完整的 JSON 对象或带 `id` 和 `text` 的分片数组，支持外层代码围栏。按 ID 恢复顺序，先规范化分片编号首尾空白、占位符字宽和冒号等排版差异，再检查缺失或重复的分片和占位符、空译文及表格边界。Markdown 译文会移除模型添加的成对粗体标记，并将标题和列表项的普通折行合为一行。
+- 语义复核默认关闭。开启后，每个通过本地校验的分块用同一模型对比语义，复核失败走现有重试及部分保存流程。每次翻译和复核请求各自使用 180 秒超时。语义复核可能漏掉专业含义上的偏差。
 - Markdown 译文拥有自己的 images 文件夹，不依赖原解析附件的 storage 路径；HTML 译文固定内嵌图片，保存为单文件且不另存译文 Markdown。
 - 双栏 HTML 使用同一批翻译结果本地渲染，按翻译分块对照，不增加 HTML 生成请求。
 
 ### 分段策略
 
-- `splitTranslationBlocks()` 按空行划分段落，保留围栏代码和独立公式内部空行。
-- `splitMarkdownIntoChunks()` 将完整段落合并至字符预算；单个段落超过预算时保留整段，不硬切公式或代码。
+- `splitTranslationBlocks()` 按空行划分段落，保留围栏代码、独立公式和 HTML 表格内部空行。
+- `splitMarkdownIntoChunks()` 在预算为 0 时返回独立段落和块，预算为正数时合并完整段落。单个块超过预算时保留整块。
 - `translateChunkSize` 是合并预算，不是严格上限。输出布局不能改变请求数，图片位置的文字拆分也不能变成逐片独立请求。
 
 ## Markdown→HTML 转换
@@ -323,7 +322,7 @@ MinerU 解析相关设置项补充：
 - **转化笔记时带图** — 控制“Markdown 转笔记”菜单生成的 Zotero 笔记是否嵌图，默认关闭
 
 翻译相关设置项补充：
-- **翻译分段字符数** — 控制完整段落合并预算；单个超长段落可超过该值
+- **翻译分段字符数** — 填 0 按段落或块逐段翻译，填正数控制合并预算。单个超长段落可超过预算。
 - **翻译并发请求数** — 控制同一篇文档同时发出的翻译请求数
 - **翻译自动重试次数** — 控制单段翻译失败后的自动重试次数
 
