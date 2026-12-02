@@ -42,6 +42,9 @@ m.withTimeout = fn => fn();
 const image = {marker:"zotero-mineru-image://img-1", mimeType:"image/png", fileName:"a.png",
  bytes:Uint8Array.from([137,80,78,71]), dataURI:"data:image/png;base64,iVBORw=="};
 const markdown = "# 标题\n\nText **bold** ![图](" + image.marker + ")\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n$$\nx+y\n\n=z\n$$\n\n~~~js\nconst x = 1;\n\nx++;\n~~~";
+function translationReply(...texts) {
+ return JSON.stringify({segments:texts.map((text,index)=>({id:'s'+(index+1),text}))});
+}
 async function run() {
  const brokenEquation = String.raw`$$x=1\tag{ð<sup>12</sup>Þ}$$`;
  const fixedEquation = m.renderDocumentBody(brokenEquation);
@@ -61,7 +64,7 @@ async function run() {
   assert(!prepared.markdownText.includes('base64'));
   assert(prepared.markdownText.includes(image.marker));
   assert.equal(prepared.embeddedImages.length,1);
-  reply=JSON.stringify(m.prepareTranslationText(prepared.markdownText).texts);
+  reply=JSON.stringify({segments:m.prepareTranslationText(prepared.markdownText).segments});
   await m.callLLMForTranslation(prepared.markdownText,'中文',{},1,1);
   assert(!JSON.stringify(request || {}).includes('base64'));
  }
@@ -137,30 +140,70 @@ async function run() {
  assert(blocks[3].includes("\n\n=z"));
  assert(blocks[4].includes("\n\nx++"));
  assert.equal(m.splitMarkdownIntoChunks(markdown,5).length,5);
+ const table = '<table>\n<tr><td>Text</td></tr>\n\n<tr><td>More text</td></tr>\n</table>';
+ const paragraphSource = markdown + '\n\n' + table;
+ assert.deepEqual(Array.from(m.splitMarkdownIntoChunks(paragraphSource,0)), [...blocks, table]);
+ assert.deepEqual(Array.from(m.splitMarkdownIntoChunks(paragraphSource,2)), [...blocks, table]);
  await assert.rejects(()=>m.saveDocumentAttachment({libraryID:1,title:"missing",markdown:"![x](missing.png)"}),/图片/);
  await assert.rejects(()=>m.inlineStoredImagesInMarkdownAttachment({markdownText:"![x](missing.png)",markdownPath:"/storage/doc.md"}),/图片读取失败/);
  failWrite=true;
  await assert.rejects(()=>m.saveDocumentAttachment({libraryID:1,title:"fail",markdown,images:[image]}),/disk full/);
  failWrite=false; assert.equal(erased,1);
  const settings={outputFormat:"html",translationMode:"bilingual",apiBaseURL:"https://test",model:"test"};
- reply=JSON.stringify(["译文"]);
+ reply=translationReply("译文");
  assert((await m.callLLMForTranslation("Text ![图]("+image.marker+")","中文",settings,1,1)).includes("译文"));
  assert(!JSON.stringify(request).includes("base64"));
  assert(!JSON.stringify(request).includes(image.marker));
- reply="译文";
+ reply=translationReply("译文");
  assert.equal(await m.callLLMForTranslation("Text","中文",settings,1,1),"译文");
  reply="translation";
  assert.equal(await m.callLLMForTranslation("![图]("+image.marker+")","中文",{},1,1),"![图]("+image.marker+")");
  // Multiple image boundaries are batched in ONE request; images never leave the client.
  const imageText='Before ![one]('+image.marker+') middle <img src="'+image.marker+'"> after';
- reply=JSON.stringify(['前','中','后']);
+ reply=translationReply('前','中','后');
  const restoredImages=await m.callLLMForTranslation(imageText,'中文',{},1,1);
  assert.equal(restoredImages,'前 ![one]('+image.marker+') 中 <img src="'+image.marker+'"> 后');
- assert.deepEqual(JSON.parse(request.messages[1].content),['Before','middle','after']);
+ assert.deepEqual(JSON.parse(request.messages[1].content).segments.map(({text})=>text),['Before','middle','after']);
  assert(!JSON.stringify(request).includes(image.marker));assert(!JSON.stringify(request).includes('<img'));
- reply=JSON.stringify(['缺失']);
- await assert.rejects(()=>m.callLLMForTranslation(imageText,'中文',{},1,1),/分片数量/);
- reply='invalid';await assert.rejects(()=>m.callLLMForTranslation(imageText,'中文',{},1,1),/分片返回格式/);
+ reply=translationReply('缺失');
+ await assert.rejects(()=>m.callLLMForTranslation(imageText,'中文',{},1,1),{code:'TRANSLATION_FORMAT'});
+ reply='invalid';await assert.rejects(()=>m.callLLMForTranslation(imageText,'中文',{},1,1),{code:'TRANSLATION_FORMAT'});
+ const protectedSource = [
+  '# Findings', '',
+  'Findings hold when $p<0.05$ at 25%.', '',
+  '![Figure]('+image.marker+')', '',
+  '| Findings | Signal |', '| :--- | ---: |', '| Finds | $x^2$ |', '',
+  '~~~text', '![Literal example](missing.png)', '~~~'
+ ].join('\n');
+ const translated = text => text.replaceAll('Findings','结果').replace('Finds','发现');
+ reply = JSON.stringify({segments:m.prepareTranslationText(protectedSource).segments.map(({id,text})=>({id,text:translated(text)}))});
+ const protectedTranslation = await m.callLLMForTranslation(protectedSource,'中文',settings,1,1);
+ assert.equal(protectedTranslation,translated(protectedSource));
+ const sourceWithLiteral = await m.inlineStoredImagesInMarkdownAttachment({
+  markdownText:'~~~text\n![Literal example](missing.png)\n~~~',markdownPath:'/source.md'
+ });
+ assert.equal(sourceWithLiteral.embeddedImages.length,0);
+ for (const format of ['md','html','bilingual']) {
+  const attachment = await m.saveDocumentAttachment({
+   libraryID:1,title:'Checked translation '+format,markdown:protectedTranslation,images:[image],
+   format:format==='md'?'md':'html',imageMode:format==='md'?'folder':'inline',tag:'#MinerU-Translation',
+   pairs:format==='bilingual'?[{id:'block-1',source:protectedSource,translated:protectedTranslation}]:null
+  });
+  const content = await context.IOUtils.readUTF8(await attachment.getFilePath());
+  assert(content.includes('![Literal example](missing.png)'));
+  assert(content.includes('25%'));
+  assert(!content.includes('⟦M'));
+  if (format==='md') {
+   assert(content.includes('$p<0.05$'));
+   assert(content.includes('| 结果 | Signal |'));
+   assert(content.includes('images/image-1.png'));
+  } else {
+   assert(content.includes('<math'));
+   assert(content.includes('<th'));
+   assert(content.includes(image.dataURI));
+   assert.equal(content.includes('class="bilingual"'),format==='bilingual');
+  }
+ }
  const result=await m.translateChunksWithConcurrency({chunks:["A","B"],concurrency:2,autoRetryCount:1,
   translateChunk:async(text,i)=>{ if(i===0&&!run.retried){run.retried=true;throw Error("retry");}return text+" translated"; }});
  assert.equal(result.failures.length,0); assert.equal(result.successes.get(0),"A translated");
@@ -197,7 +240,7 @@ async function run() {
  const sourceAttachment={getFilePath:()=>'/source.md',getField:()=> 'source'};
  files.set('/source.md',new TextEncoder().encode('A\n\nB'));
  const parent={id:1,libraryID:1,getField:()=> 'Paper',addTag:()=>{},saveTx:async()=>{}};
- m.getLLMSettings=()=>({apiBaseURL:'https://test',apiKey:'test',model:'test',outputFormat:run.format||'md',translationMode:run.bilingual?'bilingual':'translation',translateChunkSize:run.chunkSize||1,translateRetryCount:1});
+ m.getLLMSettings=()=>({apiBaseURL:'https://test',apiKey:'test',model:'test',outputFormat:run.format||'md',translationMode:run.bilingual?'bilingual':'translation',translateChunkSize:run.chunkSize??1,translateRetryCount:1});
  m.collectTranslateTasks=()=>Array.from({length:run.taskCount||1},(_unused,index)=>({parentItem:{...parent,id:parent.id+index},mineruSource:sourceAttachment}));
  context.Zotero.ProgressWindow=function(){this.ItemProgress=function(){this.setText=()=>{};this.setProgress=()=>{};this.setError=()=>{}};this.changeHeadline=()=>{};this.show=()=>{};this.addDescription=t=>descriptions.push(t);this.startCloseTimer=()=>{}};
  m.showAlert=(_w,_t,msg)=>alerts.push(msg);
@@ -216,20 +259,71 @@ async function run() {
   const output=[...files.entries()].filter(([p])=>p.startsWith('/storage/'+serial+'/')&&p.endsWith('.'+format))[0];
   const content=new TextDecoder().decode(output[1]);assert(content.includes('未完成'));assert(content.includes('1/2'));
  }
+ const draft = '未核实的结论\n~~~\n![Literal](missing.png)\n<script>literal()</script>';
+ m.callLLMForTranslation=async (text,_language,_settings,_index,_total,rememberDraft)=>{
+  calls.push(text);
+  if(text==='B'){
+   const attempt=calls.filter(t=>t==='B').length;
+   if(attempt===1)rememberDraft('早期草稿');
+   if(attempt===2)rememberDraft(draft);
+   throw Error('failed B');
+  }
+  return 'translated '+text;
+ };
+ for (const outputFormat of ['md','html','bilingual']) {
+  run.format=outputFormat==='md'?'md':'html';run.bilingual=outputFormat==='bilingual';
+  calls=[];actions=['retry','save'];saved.length=0;
+  await m.handleTranslateCommand();
+  assert.equal(saved.length,1);
+  assert.equal(saved[0].partial.completed,1);
+  assert.equal(calls.filter(t=>t==='B').length,4);
+  assert(!saved[0].translatedText.includes('早期草稿'));
+  assert(saved[0].translatedText.includes('> **未通过校验的译文**'));
+  assert(saved[0].translatedText.includes('> ~~~~\n> 未核实的结论\n> ~~~'));
+  if(run.bilingual) {
+   assert.equal(saved[0].pairs[1].source,'B');
+   assert(saved[0].pairs[1].translated.includes('> 未核实的结论'));
+  }
+  const output=[...files.entries()].find(([p])=>p.startsWith('/storage/'+serial+'/')&&p.endsWith('.'+run.format));
+  const content=new TextDecoder().decode(output[1]);
+  if(run.format==='html'){
+   assert(content.includes('<blockquote><p><strong>未通过校验的译文</strong></p><pre>'));
+   assert(content.includes('&lt;script&gt;literal()&lt;/script&gt;'));
+   assert(!content.includes('<script>literal()'));
+   assert(!content.includes('<img src="missing.png"'));
+  }
+ }
+ m.callLLMForTranslation=async text=>{calls.push(text);if(text==='B'&&run.fail)throw Error('failed B');return 'translated '+text};
  run.format='md';run.bilingual=false;run.fail=true;actions=['discard'];saved.length=0;
  await m.handleTranslateCommand();assert.equal(saved.length,0);
+ m.callLLMForTranslation=async (text,_language,_settings,_index,_total,rememberDraft)=>{
+  calls.push(text);
+  if(text==='B'&&run.fail){rememberDraft(draft);throw Error('failed B');}
+  return 'translated '+text;
+ };
  m.confirmRetryFailedChunks=()=>{run.fail=false;return 'retry'};calls=[];saved.length=0;
  await m.handleTranslateCommand();assert.equal(saved[0].partial,null);assert.equal(calls.filter(t=>t==='A').length,1);
+ assert(!saved[0].translatedText.includes('未通过校验'));
  // Partial save does not stop the next document.
  run.fail=true;run.taskCount=2;actions=['save','save'];saved.length=0;
  m.confirmRetryFailedChunks=()=>actions.shift();
  await m.handleTranslateCommand();assert.equal(saved.length,2);assert(descriptions.some(t=>t.includes('部分保存 2/2')));
 
- // All chunks fail: nothing is saved, and the UI receives zero completed chunks.
+ // All chunks fail without any drafts: the UI receives zero completed chunks.
  run.taskCount=1;saved.length=0;
  m.callLLMForTranslation=async()=>{throw Error('all failed')};
  m.confirmRetryFailedChunks=(_w,info)=>{assert.equal(info.completed,0);return 'discard'};
  await m.handleTranslateCommand();assert.equal(saved.length,0);
+ m.callLLMForTranslation=async (_text,_language,_settings,_index,_total,rememberDraft)=>{
+  rememberDraft('仅有未核实的草稿');throw Error('all failed');
+ };
+ m.confirmRetryFailedChunks=(_w,info)=>{
+  assert.equal(info.completed,0);assert.equal(info.availableDrafts,2);return 'save';
+ };
+ await m.handleTranslateCommand();
+ assert.equal(saved.length,1);
+ assert.equal(saved[0].partial.completed,0);
+ assert(saved[0].translatedText.includes('> 仅有未核实的草稿'));
  // Reading an HTML main attachment uses its sibling Markdown, never its HTML body.
  sourceAttachment.getFilePath=()=>'/source.html';
  files.set('/source.html',new TextEncoder().encode('<html><head><title>source</title></head><body>SHOULD NOT TRANSLATE<script type="application/json" id="mineru-source">{"markdown":"Also not the original"}</script></body></html>'));
@@ -248,6 +342,16 @@ async function run() {
   await m.handleTranslateCommand();requestCounts.push(calls.length);
  }
  assert.equal(requestCounts[0],requestCounts[1]);assert(requestCounts[1]<20);
+ const paragraphs = ['First paragraph', 'Second paragraph', 'Third paragraph'];
+ files.set('/source.md',new TextEncoder().encode(paragraphs.join('\n\n')));
+ run.chunkSize=0;
+ for(const format of ['md','html']) {
+  run.format=format;run.bilingual=format==='html';calls=[];
+  await m.handleTranslateCommand();
+  assert.deepEqual(calls,paragraphs);
+  assert.equal(saved.at(-1).translatedText,paragraphs.map(text=>'translated '+text).join('\n\n'));
+  if(run.bilingual)assert.deepEqual(Array.from(saved.at(-1).pairs,pair=>pair.source),paragraphs);
+ }
  files.set('/source.md',new TextEncoder().encode('A\n\nB'));
  run.chunkSize=1;run.format='md';run.bilingual=false;
  // Failure while saving a partial attachment is reported, not counted as saved.
@@ -257,13 +361,16 @@ async function run() {
  const alertCount=alerts.length;await m.handleTranslateCommand();
  assert.equal(alerts.length,alertCount+1);assert(alerts.at(-1).includes('disk full'));
  m.saveTranslationAsMarkdownAttachment=originalSave;
- // Native prompt exposes save only when some chunks succeeded; closing cancels.
+ // Native prompt exposes save when there are completed sections or readable drafts.
  let promptArgs, button=2;
  context.Services={prompt:{BUTTON_POS_0:1,BUTTON_POS_1:256,BUTTON_POS_2:65536,BUTTON_TITLE_IS_STRING:127,
  confirmEx:(...args)=>{promptArgs=args;return button}}};
  const failure={chunkIndex:0,totalChunks:2,attempts:2,error:'failed'};
  assert.equal(originalConfirm.call(m,null,{title:'T',failures:[failure],completed:1,total:2}),'save');
- assert.equal(promptArgs[6],'保存已完成译文');
+ assert.equal(promptArgs[6],'保存部分译文');
+ assert.equal(originalConfirm.call(m,null,{title:'T',failures:[failure],completed:0,availableDrafts:1,total:2}),'save');
+ assert.equal(promptArgs[6],'保存部分译文');
+ assert(promptArgs[2].includes('可在引述框中保留 1 段'));
  assert.equal(originalConfirm.call(m,null,{title:'T',failures:[failure],completed:0,total:2}),'discard');assert.equal(promptArgs[6],null);
  button=1;assert.equal(originalConfirm.call(m,null,{title:'T',failures:[failure],completed:1}),'discard');
  // Partial tags do not count as completed translations.

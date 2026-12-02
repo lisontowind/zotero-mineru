@@ -14,12 +14,13 @@ A Zotero 8/9/10 plugin that sends PDF attachments to the MinerU API, saves parse
 - Generate AI summaries from parsed Markdown or HTML attachments.
 - Summarize the full source: documents over 60,000 characters are summarized in parts and then synthesized. This uses additional model requests and may increase cost; only a successful final summary is saved.
 - Generate AI translations from parsed Markdown or HTML attachments.
-- Image references stay local during translation. Text fragments around images are batched within each chunk, then images are restored in their original positions. Fragment count mismatches trigger retries; image markers are never sent to the model.
+- Translation protects formulas, code, recognizable numbers and citations, link destinations, table structure, and images locally. Each chunk batches text fragments with IDs. Missing or invalid fragments and protected placeholders trigger retries. Translated prose may contain digits, such as `3` for `three`.
+- Optional semantic review checks each validated chunk against the source for omissions, mistranslations, and terminology. It adds a model request per chunk and may increase time and API costs.
 - Translate long documents with chunking, bounded concurrency, automatic retry, and retry-failed-chunks confirmation.
 - Translation retries use exponential backoff and consider Retry-After. Permanent errors such as invalid credentials are not automatically retried. Summary and translation reject responses explicitly reported as truncated or incomplete.
-- Accept JSON or gateway SSE replies, including BOM and outer JSON code fences. Interrupted or malformed streams and native response truncation signals are rejected. Code blocks and literal think tags inside translation fragments are preserved; ambiguous replies containing multiple JSON arrays trigger retries.
+- Accept JSON or gateway SSE replies, including BOM and outer JSON code fences. Interrupted or malformed streams and native response truncation signals are rejected. Ambiguous translation replies containing multiple JSON values trigger retries.
 - Save translations as Markdown (default, with an images folder) or standalone HTML (embedded images). The model only translates Markdown; HTML is rendered locally. HTML supports bilingual columns. Markdown contains only the translation, while the bilingual preference is retained.
-- After failures, retry failed chunks, save completed translations, or discard. Partial output displays completion counts and preserves untranslated source text with a label (bilingual HTML labels the translation column). Partial attachments use `#MinerU-Translation-Partial` and do not block another translation. Cross-task resume is not supported.
+- After failures, retry failed chunks, save a partial translation, or discard. Available failed drafts appear in quotes labeled “Unverified translation draft.” Sections without a readable draft keep the source text and an “Untranslated” label. Bilingual HTML shows the source on the left and the draft or label on the right. Partial attachments use `#MinerU-Translation-Partial` and can be translated again.
 - Existing files remain unchanged; Markdown attachments from released v0.1.58 remain supported.
 - HTML formulas render offline to MathML using bundled KaTeX, including inline, display and bilingual output. Regenerate existing HTML to apply this. Invalid formulas remain visible with an error indicator.
 - Customize the AI summary Prompt in LLM settings; {{language}} uses the selected language. Clear and save to restore the default.
@@ -68,9 +69,10 @@ Force OCR applies to future parses with either model and may take longer. After 
 - `Summary Language`
 - `Summary Extra JSON Params`
 - `Translate Language`
-- `Translate Chunk Size`
+- `Translate Chunk Size` accepts 0 to translate each Markdown paragraph or block separately. Positive values group short paragraphs within a character budget. Long blocks stay whole.
 - `Translate Concurrency`
 - `Translate Retry Count`
+- `Review translation for accuracy` (off by default)
 - `Translate Extra JSON Params`
 
 `Summary Extra JSON Params` is merged directly into the summary request body as a JSON object. Use it for model-specific flags such as `{"enable_thinking": true}`. `model` and `messages` are reserved and cannot be overridden there.

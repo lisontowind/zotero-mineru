@@ -65,6 +65,42 @@ test('forced OCR defaults off, persists both states and is used by connectivity 
   assert.equal(requests.length, 2);
 });
 
+test('semantic review is off by default and can be saved or turned off', () => {
+  const h = harness();
+  for (const field of h.panel.FIELDS) {
+    if (field.type === 'int') h.prefs.set(h.panel.PREF_BRANCH + field.pref, field.min);
+  }
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../mineru.js'), 'utf8'), h.context);
+  const input = h.inputs.get('mineru-translate-semantic-review');
+  const m = h.context.ZoteroMineru;
+  h.panel.loadSettings();
+  assert.equal(input.checked, false);
+  assert.equal(m.getLLMSettings().translateSemanticReview, false);
+  for (const enabled of [true, false]) {
+    input.checked = enabled;
+    assert.equal(h.panel.saveSettings(), true);
+    assert.equal(m.getLLMSettings().translateSemanticReview, enabled);
+    h.panel.loadSettings();
+    assert.equal(input.checked, enabled);
+  }
+});
+
+test('translation accepts paragraph mode and smaller character budgets in saved settings', () => {
+  const h = harness();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../mineru.js'), 'utf8'), h.context);
+  const m = h.context.ZoteroMineru;
+  const input = h.inputs.get('mineru-translate-chunk-size');
+  assert.equal(m.getLLMSettings().translateChunkSize, 20000);
+
+  for (const size of [0, 1000, 5000]) {
+    input.value = String(size);
+    assert.equal(h.panel.saveSettings(), true);
+    h.panel.loadSettings();
+    assert.equal(input.value, String(size));
+    assert.equal(m.getLLMSettings().translateChunkSize, size);
+  }
+});
+
 test('invalid later fields leave every preference unchanged, including booleans', () => {
   const h = harness();
   h.prefs.set(h.panel.PREF_BRANCH + 'apiBaseURL', 'https://old.example');
@@ -92,7 +128,7 @@ test('numeric settings reject partial numbers and enforce the UI bounds before w
   for (const [id, values] of [
     ['mineru-timeout-sec', ['', '0', '4', '3601', '5.5', '10abc', '1e2']],
     ['mineru-poll-interval-sec', ['61']],
-    ['mineru-translate-chunk-size', ['4999', '60001']],
+    ['mineru-translate-chunk-size', ['-1', '0.5', '60001']],
     ['mineru-translate-concurrency', ['9']],
     ['mineru-translate-retry-count', ['6']]
   ]) {

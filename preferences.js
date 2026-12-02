@@ -23,9 +23,10 @@ var ZoteroMineruPreferences = {
 		{ id: "mineru-summary-prompt", pref: "summaryPrompt", type: "string" },
 		{ id: "mineru-summary-request-json", pref: "summaryRequestJSON", type: "string" },
 		{ id: "mineru-translate-language", pref: "translateLanguage", type: "string" },
-		{ id: "mineru-translate-chunk-size", pref: "translateChunkSize", type: "int", min: 5000, max: 60000, label: "翻译分段字符数", labelEn: "Translation chunk size" },
+		{ id: "mineru-translate-chunk-size", pref: "translateChunkSize", type: "int", min: 0, max: 60000, label: "翻译分段字符数", labelEn: "Translation chunk size" },
 		{ id: "mineru-translate-concurrency", pref: "translateConcurrency", type: "int", min: 1, max: 8, label: "翻译并发请求数", labelEn: "Translation concurrency" },
 		{ id: "mineru-translate-retry-count", pref: "translateRetryCount", type: "int", min: 1, max: 5, label: "翻译自动重试次数", labelEn: "Translation auto-retry count" },
+		{ id: "mineru-translate-semantic-review", pref: "translateSemanticReview", type: "bool", defaultValue: false },
 		{ id: "mineru-translate-request-json", pref: "translateRequestJSON", type: "string" }
 	],
 
@@ -693,8 +694,11 @@ var ZoteroMineruPreferences = {
 			"mineru-pref-bilingual-option": { label: "Bilingual side-by-side columns (HTML only)" },
 			"mineru-pref-translate-language": "Translation Target Language",
 			"mineru-pref-translate-chunk-size": "Translation Chunk Size (characters)",
+			"mineru-pref-translate-chunk-size-help": "Enter 0 to translate each Markdown paragraph or block separately. Positive values set the budget for grouping short paragraphs. Long blocks stay whole.",
 			"mineru-pref-translate-concurrency": "Translation Concurrency",
 			"mineru-pref-translate-retry-count": "Translation Auto-Retry Count",
+			"mineru-pref-translate-semantic-review": "Review translation for accuracy",
+			"mineru-pref-translate-semantic-review-help": "Compare each translated section with the source. Adds a model request per section and may increase time and API costs.",
 			"mineru-pref-translate-request-json": "Translation Extra JSON Parameters",
 			"mineru-pref-save-button": "Save",
 			"mineru-pref-test-button": "Test MinerU Connection",
