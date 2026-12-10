@@ -10,6 +10,8 @@ zotero-mineru-menu-ai-summary =
     .label = 使用 AI 总结文献
 zotero-mineru-menu-ai-translate =
     .label = 使用 AI 翻译文献
+zotero-mineru-full-text-menu =
+    .label = MinerU 全文
 
 mineru-pref-title = MinerU PDF 解析设置
 mineru-pref-subtitle = 管理 PDF 解析、AI 总结与翻译的工作方式。

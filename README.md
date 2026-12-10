@@ -83,6 +83,12 @@ Force OCR applies to future parses with either model and may take longer. After 
 
 ## Usage
 
+In the library or PDF reader, click the **MinerU Full Text** icon in Zotero's right sidebar. The dedicated tab fills the right pane and follows the selected item or open PDF. Click an existing sidebar tab, or click MinerU again, to switch back. The PDF toolbar also opens the embedded page. Use the PDF selector when a library item has multiple PDFs.
+
+Select and copy text in the preview or editor. **Edit** opens the same built-in visual Markdown editor for parses, translations, and summaries. Headings, text formatting, and lists stay available in the toolbar while you scroll. The **Insert** menu offers links, tables, quotes, code, and horizontal rules. Paste formatted text normally or use **Ctrl/⌘+Shift+V** for plain text. In a narrow pane, bilingual translations stack the source above the editable translation.
+
+**Save** updates the existing attachment or Zotero note. In the Markdown editor, **Ctrl/⌘+S** also saves. The refresh button for translation or summary uses the current saved parse and asks before replacing a result. A legacy bilingual translation that cannot be edited while preserving its layout can be regenerated in the same attachment.
+
 1. Select a PDF attachment, a parent item containing PDFs, or a parsed item depending on the action you want.
 2. Right-click the item in Zotero.
 3. Open the `MinerU` submenu.

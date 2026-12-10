@@ -19,6 +19,11 @@ FILES=(
   manifest.json
   bootstrap.js
   mineru.js
+  full-text-results.js
+  full-text-editor.js
+  full-text-dock.js
+  full-text.js
+  full-text.css
   preferences.js
   preferences.xhtml
   preferences.css

@@ -4,6 +4,7 @@
 <pre id="result">RUNNING</pre>
 <script>var Zotero = { debug() {}, logError() {} };</script>
 <script src="../mineru.js"></script>
+<script src="../full-text.js"></script>
 <script src="../vendor/katex/katex.min.js"></script>
 <script>
 (async () => { try {
@@ -49,7 +50,19 @@
   const cell = rendered.querySelector('td[colspan="2"]');
   assert(cell.textContent.includes('有显著性') && cell.textContent.includes('& 更高'), 'translated cell with intact entity');
   assert(cell.querySelector('math').textContent.includes('0.05'), 'translated table formula rendered');
-  document.getElementById('result').textContent = 'PASS: native DOM table sanitization, math and translated table rendering';
+  const page = Object.assign(Object.create(ZoteroMineruFullText.prototype), {
+    plugin: m, strings: { image: 'Image' }, htmlNS: 'http://www.w3.org/1999/xhtml'
+  });
+  const clipboard = '<p><span style="font-weight:700;text-decoration:line-through" onclick="attack()">Rich</span>'
+    + '<a href="https://example.test/article">Reference</a><a href="java&#x73;cript:attack()">Unsafe</a>'
+    + '<img src="file:///private.png" alt="Image"><input value="private"></p>'
+    + '<scr' + 'ipt>attack()</scr' + 'ipt><iframe srcdoc="bad"></iframe>';
+  const pasted = page.documentFragment(document, clipboard, null, { clipboard: true });
+  assert(pasted.querySelector('strong s').textContent === 'Rich', 'clipboard formatting retained');
+  assert(pasted.querySelectorAll('a[href]').length === 1 && pasted.querySelector('a[href]').hostname === 'example.test', 'clipboard keeps safe links');
+  assert(!pasted.querySelector('[onclick],[srcdoc],[style],script,iframe,input,img'), 'clipboard content is inert');
+  assert(pasted.textContent.includes('Image'), 'blocked image keeps its description');
+  document.getElementById('result').textContent = 'PASS: native DOM table, formula, and clipboard rendering';
 } catch (error) {
   document.getElementById('result').textContent = 'FAIL: ' + error.stack;
 } })();
