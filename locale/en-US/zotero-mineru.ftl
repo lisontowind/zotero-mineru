@@ -10,6 +10,8 @@ zotero-mineru-menu-ai-summary =
     .label = Summarize with AI
 zotero-mineru-menu-ai-translate =
     .label = Translate with AI
+zotero-mineru-full-text-menu =
+    .label = MinerU Full Text
 
 mineru-pref-title = MinerU PDF Parsing Settings
 mineru-pref-subtitle = Configure PDF parsing, AI summaries, and translation.

@@ -70,22 +70,31 @@ async function startup({ id, version, rootURI }) {
 	}
 	
 	Services.scriptloader.loadSubScript(rootURI + 'mineru.js');
+	Services.scriptloader.loadSubScript(rootURI + 'full-text-results.js');
+	Services.scriptloader.loadSubScript(rootURI + 'full-text-editor.js');
+	Services.scriptloader.loadSubScript(rootURI + 'full-text-dock.js');
+	Services.scriptloader.loadSubScript(rootURI + 'full-text.js');
 	ZoteroMineru.init({ id, version, rootURI });
 	ZoteroMineru.addToAllWindows();
+	ZoteroMineru.fullText = new ZoteroMineruFullText(ZoteroMineru);
+	ZoteroMineru.fullText.start();
 	await ZoteroMineru.main();
 }
 
 function onMainWindowLoad({ window }) {
 	ensureAbortController(window);
 	ZoteroMineru.addToWindow(window);
+	ZoteroMineru.fullText?.dock.addToWindow(window);
 }
 
 function onMainWindowUnload({ window }) {
+	ZoteroMineru.fullText?.dock.removeFromWindow(window);
 	ZoteroMineru.removeFromWindow(window);
 }
 
 function shutdown() {
 	log("Shutting down");
+	ZoteroMineru.fullText?.stop();
 	ZoteroMineru.removeFromAllWindows();
 	ZoteroMineru = undefined;
 }

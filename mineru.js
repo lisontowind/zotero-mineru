@@ -37,6 +37,7 @@ ZoteroMineru = {
 	TRANSLATE_MENU_ID: "zotero-mineru-ai-translate",
 	PARSE_RESULT_TAG_PREFIX: "#MinerU-Result:",
 	PARSE_SOURCE_TAG_PREFIX: "#MinerU-SourcePDF:",
+	DERIVED_SOURCE_TAG_PREFIX: "#MinerU-DerivedFrom:",
 	SOURCE_MARKDOWN_FILENAME: "mineru-source.md",
 	
 	init({ id, version, rootURI }) {
@@ -155,10 +156,12 @@ ZoteroMineru = {
 		let keys = available.map(task => this.getTaskKey(operation, task));
 		for (let key of keys) this.activeTaskKeys.add(key);
 		try {
+			this.fullText?.onTaskChange(keys);
 			return await run(available, tasks.length - available.length);
 		}
 		finally {
 			for (let key of keys) this.activeTaskKeys.delete(key);
+			this.fullText?.onTaskChange(keys);
 		}
 	},
 
@@ -436,19 +439,29 @@ ZoteroMineru = {
 	},
 
 	hasParseResult(source, siblings) {
+		return this.findParseResults(source, siblings).length > 0;
+	},
+
+	findParseResults(source, siblings) {
+		let matchesByID = new Map();
 		let resultKeys = [...this.getParseResultKeys(source), ...(source.relatedItems || [])];
 		for (let key of resultKeys) {
 			let result = Zotero.Items.getByLibraryAndKey?.(source.libraryID, key);
 			if (!result || result.deleted || !this.isMineruParseMarkdownAttachment(result)) continue;
 			let sourceKey = this.getParseSourceKey(result);
-			if (!sourceKey || sourceKey === source.key) return true;
+			if (!sourceKey || sourceKey === source.key) matchesByID.set(result.id, result);
 		}
 
 		let results = siblings.filter(item => !item.deleted && this.isMineruParseMarkdownAttachment(item));
-		if (source.key && results.some(result => this.getParseSourceKey(result) === source.key)) return true;
+		for (let result of results) {
+			let sourceKey = this.getParseSourceKey(result);
+			if (source.key && (sourceKey === source.key || (!sourceKey && result.relatedItems?.includes(source.key)))) {
+				matchesByID.set(result.id, result);
+			}
+		}
+		if (matchesByID.size) return [...matchesByID.values()];
 		results = results.filter(result => !this.getParseSourceKey(result));
-		if (!results.length) return false;
-		if (source.key && results.some(result => result.relatedItems?.includes(source.key))) return true;
+		if (!results.length) return [];
 
 		// Older results without a recorded source can be matched by their generated filename.
 		// Treat it as a match only when one sibling PDF fits and the result is unclaimed.
@@ -456,7 +469,7 @@ ZoteroMineru = {
 		let pdfKeys = new Set(pdfs.map(pdf => pdf.key));
 		let claimedResultKeys = new Set(pdfs.flatMap(pdf => [...this.getParseResultKeys(pdf), ...(pdf.relatedItems || [])]));
 		let stems = pdfs.map(pdf => [pdf.id, this.sanitizeFileName(this.getItemFileStem(pdf)).toLowerCase()]);
-		return results.some(result => {
+		return results.filter(result => {
 			if (claimedResultKeys.has(result.key) || result.relatedItems?.some(key => pdfKeys.has(key))) return false;
 			let name = this.fileStemFromPath(result.getFilePath?.() || result.getField?.("title")).toLowerCase();
 			let matches = stems.filter(([, stem]) => stem && name.endsWith(` - ${stem}`));
@@ -2056,6 +2069,8 @@ ZoteroMineru = {
 		escaped = escaped
 			.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
 			.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+		// Keep punctuation escaped through Markdown parsing, then display it as text.
+		escaped = escaped.replace(/&amp;#(35|36|38|42|43|45|46|60|62|91|92|93|95|96|124|126);/g, "&#$1;");
 
 		escaped = escaped.replace(/@@I(\d+)@@/g, (_m, idx) => imageTokens[Number(idx)] || "");
 		escaped = escaped.replace(/@@M(\d+)@@/g, (_m, idx) => mathTokens[Number(idx)] || "");
@@ -2970,18 +2985,18 @@ ZoteroMineru = {
 			.join("\n")
 	},
 
-	confirmRetryFailedChunks(window, { title, failures, autoRetryCount, completed = 0, availableDrafts = 0, total = failures.length }) {
+	confirmRetryFailedChunks(window, { title, failures, autoRetryCount, completed = 0, availableDrafts = 0, total = failures.length, allowPartial = true }) {
 		let isEn = this.isEnglishLocale();
 		let prompt = Services.prompt;
 		let flags = prompt.BUTTON_POS_0 * prompt.BUTTON_TITLE_IS_STRING |
 			prompt.BUTTON_POS_1 * prompt.BUTTON_TITLE_IS_STRING;
-		let canSave = completed > 0 || availableDrafts > 0;
+		let canSave = allowPartial && (completed > 0 || availableDrafts > 0);
 		if (canSave) flags |= prompt.BUTTON_POS_2 * prompt.BUTTON_TITLE_IS_STRING;
 		let dialogTitle = isEn ? "AI Translation Partial Failure" : "AI 翻译部分失败";
 		let dialogMessage = isEn
 			? `${title}\nCompleted ${completed}/${total} sections, failed ${failures.length} sections (${autoRetryCount} auto-retries attempted).\n\n${this.buildFailedChunkSummary(failures, 8)}`
 			: `${title}\n已完成 ${completed}/${total} 段，失败 ${failures.length} 段（已自动重试 ${autoRetryCount} 次）。\n\n${this.buildFailedChunkSummary(failures, 8)}`;
-		if (availableDrafts) {
+		if (allowPartial && availableDrafts) {
 			dialogMessage += isEn
 				? `\n\n${availableDrafts} unverified section drafts can be saved in quotes.`
 				: `\n\n可在引述框中保留 ${availableDrafts} 段未通过校验的译文。`;
@@ -3120,11 +3135,15 @@ ZoteroMineru = {
 
 	decodeDocumentMarkdown(content, path = "") {
 		if (!/\.html?$/i.test(path)) return content;
-		let match = content.match(/<script type="application\/json" id="mineru-source">([\s\S]*?)<\/script>/);
-		if (!match) throw new Error("HTML 附件缺少 MinerU 源文本，请重新解析");
-		let source = JSON.parse(match[1]);
+		let source = this.readDocumentMetadata(content);
+		if (!source) throw new Error("HTML 附件缺少 MinerU 源文本，请重新解析");
 		if (typeof source.markdown !== "string") throw new Error("HTML 源文本无效");
 		return source.markdown;
+	},
+
+	readDocumentMetadata(content) {
+		let match = content.match(/<script type="application\/json" id="mineru-source">([\s\S]*?)<\/script>/);
+		return match ? JSON.parse(match[1]) : null;
 	},
 
 	getMarkdownLiteralRanges(text, includeBlocks = true) {
@@ -3245,24 +3264,27 @@ ZoteroMineru = {
 			.replace(new RegExp("^\\s*" + label + "\\s*$", "gm"), (_match, number) => `(${number})`);
 	},
 
-	renderDocumentBody(markdown) {
+	renderDocumentBody(markdown, { editable = false } = {}) {
 		let imageTokens = [];
-		let token = (src, alt = "") => {
+		let token = (src, alt = "", original = "") => {
 			if (!/^(images\/|data:image\/|https?:\/\/)/i.test(src) || !this.isSafeDocumentURL(src, true)) {
 				throw new Error("不支持的图片引用：" + src.slice(0, 100));
 			}
 			let key = "MINERUIMAGETOKEN" + imageTokens.length + "END";
-			imageTokens.push({ key, html: '<img src="' + this.escapeHTML(src) + '" alt="' + this.escapeHTML(alt) + '">' });
+			let editAttribute = editable ? ' data-mineru-image="' + this.escapeHTML(original) + '"' : "";
+			imageTokens.push({ key, html: '<img src="' + this.escapeHTML(src) + '" alt="' + this.escapeHTML(alt) + '"' + editAttribute + '>' });
 			return key;
 		};
-		let source = this.replaceOutsideMarkdownLiterals(markdown, /!\[([^\]]*)\]\(([^)]+)\)/g, match => token(this.parseMarkdownImageTarget(match[2]).url, match[1]));
-		source = this.replaceOutsideMarkdownLiterals(source, /<img\b[^>]*\bsrc=(["'])([^"']+)\1[^>]*>/gi, match => token(match[2]));
+		let source = this.replaceOutsideMarkdownLiterals(markdown, /!\[([^\]]*)\]\(([^)]+)\)/g, match =>
+			token(this.parseMarkdownImageTarget(match[2]).url, match[1], match[0]));
+		source = this.replaceOutsideMarkdownLiterals(source, /<img\b[^>]*\bsrc=(["'])([^"']+)\1[^>]*>/gi, match =>
+			token(match[2], "", match[0]));
 		let html = this.convertMarkdownToBasicHTML(source);
 		for (let image of imageTokens) html = html.split(image.key).join(image.html);
-		return this.renderHTMLMath(html);
+		return this.renderHTMLMath(html, { preserveMathSource: editable });
 	},
 
-	renderHTMLMath(html) {
+	renderHTMLMath(html, { preserveMathSource = false } = {}) {
 		return html.replace(/<(span|pre) class="math">([\s\S]*?)<\/\1>/g, (_match, tag, encoded) => {
 			if (!this.mathRenderer) {
 				let scope = {};
@@ -3270,22 +3292,26 @@ ZoteroMineru = {
 				this.mathRenderer = scope.katex;
 			}
 			let displayMode = tag === "pre";
-			let tex = encoded.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
-			tex = displayMode ? tex.slice(2, -2) : tex.slice(1, -1);
+			let source = encoded.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+			let tex = displayMode ? source.slice(2, -2) : source.slice(1, -1);
 			tex = this.normalizeEquationNumbers(tex);
 			let rendered = this.mathRenderer.renderToString(tex, { output: "mathml", displayMode, throwOnError: false, trust: false, maxExpand: 1000, maxSize: 20, strict: "ignore" });
+			if (preserveMathSource) {
+				let wrapper = displayMode ? "div" : "span";
+				return '<' + wrapper + ' data-mineru-math="' + this.escapeHTML(source) + '">' + rendered + '</' + wrapper + '>';
+			}
 			return displayMode ? '<div style="overflow-x:auto;margin:1em 0;padding:0.3em 0">' + rendered + '</div>' : rendered;
 		});
 	},
 
-	async saveDocumentAttachment({ libraryID, parentItem, title, markdown, images = [], format = "md", imageMode = "folder", tag, pairs = null, keepMarkdown = false, notice = "", sourceKey = null }) {
+	prepareDocumentAttachment({ title, markdown, images = [], format = "md", imageMode = "folder", pairs = null, keepMarkdown = false, notice = "", firstImageIndex = 1 }) {
 		if (format === "md") imageMode = "folder";
 		let fileMap = new Map();
 		let replaceImages = (text, mode = imageMode) => {
 			let result = String(text || "");
 			for (let [index, image] of images.entries()) {
 				if (!image.bytes?.length) throw new Error("图片数据缺失：" + image.fileName);
-				let name = "image-" + (index + 1) + "." + this.guessImageExtension(image.mimeType, image.fileName);
+				let name = "image-" + (firstImageIndex + index) + "." + this.guessImageExtension(image.mimeType, image.fileName);
 				let url = mode === "inline"
 					? "data:" + image.mimeType + ";base64," + this.bytesToBase64(image.bytes)
 					: "images/" + name;
@@ -3306,18 +3332,31 @@ ZoteroMineru = {
 		};
 		let companionMarkdown = keepMarkdown && format === "html" ? replaceImages(markdown, "folder") : null;
 		let source = replaceImages(markdown);
-		let content = notice ? `> ${notice}\n\n${source}` : source;
-		if (format === "html") {
-			let body = pairs
-				? '<div class="bilingual"><div class="column-label">原文</div><div class="column-label">译文</div>' + pairs.map(pair =>
-					'<section data-block="' + this.escapeHTML(pair.id) + '" class="pair"><div>' + this.renderDocumentBody(replaceImages(pair.source)) +
-					'</div><div>' + this.renderDocumentBody(replaceImages(pair.translated)) + '</div></section>').join("") + '</div>'
-				: this.renderDocumentBody(source);
-			let metadata = JSON.stringify({ markdown: source }).replace(/</g, "\\u003c");
-			content = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
-				'<title>' + this.escapeHTML(title) + '</title><style>body{font:16px/1.7 system-ui,sans-serif;max-width:1200px;margin:32px auto;padding:0 24px;color:#222}img{max-width:100%;height:auto}table{border-collapse:collapse;display:block;overflow:auto}td,th{border:1px solid #bbb;padding:6px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f5f5;padding:12px}blockquote{margin:1em 0;padding:0 1em;border-left:4px solid #888}blockquote>pre{font:inherit}.bilingual,.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}.pair{grid-column:1/-1;border-top:1px solid #ddd;padding:12px 0}.pair>div{min-width:0;overflow-wrap:anywhere}.column-label{font-weight:bold}</style></head><body>' +
-				(notice ? '<p role="status">' + this.escapeHTML(notice) + '</p>' : '') + body + '<script type="application/json" id="mineru-source">' + metadata + '</script></body></html>';
-		}
+		let renderedPairs = pairs?.map(({ id, source, translated, output }) => ({
+			id, source: replaceImages(source), translated: replaceImages(translated),
+			...((output !== undefined && output !== translated) ? { output: replaceImages(output) } : {})
+		}));
+		let content = format === "html" ? this.buildDocumentHTML({ title, markdown: source, pairs: renderedPairs, notice })
+			: notice ? `> ${notice}\n\n${source}` : source;
+		return { content, companionMarkdown, fileMap };
+	},
+
+	buildDocumentHTML({ title, markdown, pairs, notice = "" }) {
+		let isEn = this.isEnglishLocale();
+		let body = pairs
+			? '<div class="bilingual"><div class="column-label">' + (isEn ? 'Source' : '原文') + '</div><div class="column-label">' + (isEn ? 'Translation' : '译文') + '</div>' + pairs.map(pair =>
+				'<section data-block="' + this.escapeHTML(pair.id) + '" class="pair"><div>' + this.renderDocumentBody(pair.source) +
+				'</div><div>' + this.renderDocumentBody(pair.translated) + '</div></section>').join("") + '</div>'
+			: this.renderDocumentBody(markdown);
+		let metadata = JSON.stringify({ markdown, ...(pairs ? { pairs } : {}) }).replace(/</g, "\\u003c");
+		return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+			'<title>' + this.escapeHTML(title) + '</title><style>body{font:16px/1.7 system-ui,sans-serif;max-width:1200px;margin:32px auto;padding:0 24px;color:#222}img{max-width:100%;height:auto}table{border-collapse:collapse;display:block;overflow:auto}td,th{border:1px solid #bbb;padding:6px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f5f5;padding:12px}blockquote{margin:1em 0;padding:0 1em;border-left:4px solid #888}blockquote>pre{font:inherit}.bilingual,.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}.pair{grid-column:1/-1;border-top:1px solid #ddd;padding:12px 0}.pair>div{min-width:0;overflow-wrap:anywhere}.column-label{font-weight:bold}</style></head><body>' +
+			(notice ? '<p role="status">' + this.escapeHTML(notice) + '</p>' : '') + body + '<script type="application/json" id="mineru-source">' + metadata + '</script></body></html>';
+	},
+
+	async saveDocumentAttachment(options) {
+		let { libraryID, parentItem, title, format = "md", tag, sourceKey, derivedSourceKey } = options;
+		let { content, companionMarkdown, fileMap } = this.prepareDocumentAttachment(options);
 		let tempDir = PathUtils.join(PathUtils.tempDir, "zotero-mineru-output-" + Date.now() + "-" + Math.random().toString(36).slice(2));
 		await IOUtils.makeDirectory(tempDir, { createAncestors: true });
 		let imported = null;
@@ -3336,6 +3375,7 @@ ZoteroMineru = {
 			}
 			imported.addTag(tag, 0);
 			if (sourceKey) imported.addTag(this.PARSE_SOURCE_TAG_PREFIX + sourceKey, 1);
+			if (derivedSourceKey) imported.addTag(this.DERIVED_SOURCE_TAG_PREFIX + derivedSourceKey, 1);
 			await imported.saveTx();
 			return imported;
 		} catch (error) {
@@ -3550,7 +3590,7 @@ ZoteroMineru = {
 		}
 	},
 
-	async handleSummaryCommand({ window = null, selectedItems = null } = {}) {
+	async handleSummaryCommand({ window = null, selectedItems = null, task = null } = {}) {
 		let isEn = this.isEnglishLocale();
 		let llmSettings = this.getLLMSettings();
 		if (!llmSettings.apiBaseURL || !llmSettings.apiKey || !llmSettings.model) {
@@ -3572,7 +3612,7 @@ ZoteroMineru = {
 		let items = selectedItems
 			|| window?.ZoteroPane?.getSelectedItems?.()
 			|| [];
-		let tasks = this.collectSummaryTasks(items);
+		let tasks = task ? [task] : this.collectSummaryTasks(items);
 		if (!tasks.length) {
 			this.showAlert(window, "MinerU", isEn
 				? "Selected items do not have #MinerU-Parse attachment for summary. Please parse with MinerU first."
@@ -3619,8 +3659,10 @@ ZoteroMineru = {
 				if (typeof itemProgress.setText === "function") {
 					itemProgress.setText(`${title}（${isEn ? "Saving note" : "保存笔记"}）`);
 				}
-				await this.saveSummaryAsNote({
+				let saveSummary = task.saveResult || (result => this.saveSummaryAsNote(result));
+				await saveSummary({
 					parentItem: task.parentItem,
+					sourceAttachment: task.mineruSource,
 					summaryText: summary
 				});
 
@@ -3796,7 +3838,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 		return await this.withRequestTimeout(doFetch, 120000, "LLM API 请求");
 	},
 
-	async saveSummaryAsNote({ parentItem, summaryText }) {
+	async saveSummaryAsNote({ parentItem, sourceAttachment, summaryText }) {
 		let parentTitle = parentItem.getField("title") || "未知文献";
 		let noteTitle = `AI Summary ${parentTitle}`;
 		let summaryHTML = this.convertMarkdownToBasicHTML(summaryText);
@@ -3808,6 +3850,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 		note.setNote(noteHTML);
 		this.trySetNoteTitle(note, noteTitle);
 		note.addTag("#MinerU-Summary", 0);
+		if (sourceAttachment?.key) note.addTag(this.DERIVED_SOURCE_TAG_PREFIX + sourceAttachment.key, 1);
 		await note.saveTx();
 		await this.tagResultParent(parentItem, "#MinerU-Summary");
 	},
@@ -3865,7 +3908,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 		return tasks
 	},
 
-	async handleTranslateCommand({ window = null, selectedItems = null } = {}) {
+	async handleTranslateCommand({ window = null, selectedItems = null, task = null } = {}) {
 		let isEn = this.isEnglishLocale();
 		let llmSettings = this.getLLMSettings();
 		if (!llmSettings.apiBaseURL || !llmSettings.apiKey || !llmSettings.model) {
@@ -3887,7 +3930,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 		let items = selectedItems
 			|| window?.ZoteroPane?.getSelectedItems?.()
 			|| [];
-		let tasks = this.collectTranslateTasks(items);
+		let tasks = task ? [task] : this.collectTranslateTasks(items);
 		if (!tasks.length) {
 			this.showAlert(window, "MinerU", isEn
 				? "Selected items do not have parse results to translate. Please parse PDF with MinerU first.\n(Items with existing translation will be skipped)"
@@ -3944,7 +3987,8 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 				}
 
 				// Split into chunks for translation
-				let bilingual = llmSettings.outputFormat === "html" && llmSettings.translationMode === "bilingual";
+				let outputSettings = task.outputSettings || llmSettings;
+				let bilingual = outputSettings.outputFormat === "html" && outputSettings.translationMode === "bilingual";
 				// Output layout must not change request size or multiply translation calls.
 				let chunks = this.splitMarkdownIntoChunks(fullText, chunkSize);
 				let translatedParts = new Array(chunks.length).fill(null);
@@ -4002,9 +4046,10 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 						autoRetryCount: translateRetryCount,
 						completed: translatedParts.filter(part => typeof part === "string" && part.trim()).length,
 						availableDrafts: rejectedDrafts.size,
-						total: chunks.length
+						total: chunks.length,
+						allowPartial: !task.saveResult
 					});
-					if (failureAction === "save") { savePartial = true; break; }
+					if (failureAction === "save" && !task.saveResult) { savePartial = true; break; }
 					if (failureAction !== "retry") {
 						throw new Error(this.buildFailedChunkSummary(batchResult.failures, 10) || (isEn ? "Some sections failed to translate" : "部分段落翻译失败"));
 					}
@@ -4036,15 +4081,17 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 				if (typeof itemProgress.setText === "function") {
 					itemProgress.setText(`${title}（${isEn ? "Saving attachment" : "保存附件"}）`);
 				}
-				await this.saveTranslationAsMarkdownAttachment({
+				let saveTranslation = task.saveResult || (result => this.saveTranslationAsMarkdownAttachment(result));
+				await saveTranslation({
 					parentItem: task.parentItem,
 					sourceAttachment: task.mineruSource,
 					translatedText,
 					images: sourceDocument.embeddedImages,
-					settings: llmSettings,
+					settings: outputSettings,
 					pairs: bilingual ? chunks.map((source, i) => ({
 						id: `block-${i + 1}`, source,
-						translated: (translatedParts[i] || rejectedDrafts.has(i)) ? outputParts[i] : (isEn ? "**Untranslated**" : "**未翻译**")
+						translated: (translatedParts[i] || rejectedDrafts.has(i)) ? outputParts[i] : (isEn ? "**Untranslated**" : "**未翻译**"),
+						output: outputParts[i]
 					})) : null,
 					language,
 					partial: savePartial ? { completed, total: chunks.length } : null
@@ -4709,7 +4756,7 @@ Ensure the summary is accurate, concise, and faithful to the original content. D
 			title: `${partial ? `[未完成 ${partial.completed}/${partial.total}] ` : ""}Translation (${language}) - ${this.getItemFileStem(sourceAttachment, "document")}`,
 			markdown: translatedText, images, pairs,
 			format: settings.outputFormat, imageMode: settings.outputFormat === "html" ? "inline" : "folder", tag,
-			notice
+			notice, derivedSourceKey: sourceAttachment?.key
 		});
 		await this.tagResultParent(parentItem, tag);
 	}
