@@ -3,7 +3,7 @@
 		"zotero-mineru@example.com": {
 			"updates": [
 				{
-					"version": "0.1.88",
+					"version": "0.1.89",
 					"update_link": "https://github.com/XinJZhou/zotero-mineru/releases/latest/download/zotero-mineru.xpi",
 					"applications": {
 						"zotero": {
